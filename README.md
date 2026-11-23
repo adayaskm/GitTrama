@@ -1,12 +1,14 @@
 # GitTrama — Cliente Git visual para Windows
 
-GitTrama 0.5.0 é o novo nome do Marco. A janela mostra o grafo de commits, as referências e o painel de diff. A aba **Alterações** separa o index da pasta de trabalho.
+GitTrama 0.5.1 é o novo nome do Marco. A janela mostra o grafo de commits, as referências e o painel de diff. A aba **Alterações** separa o index da pasta de trabalho.
 
 ## Abrir
 
-Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.5.0.zip) e abra **GitTrama.exe** na pasta extraída. O app usa a instalação local do Git para Windows e reaproveita os repositórios recentes da instalação anterior do Marco.
+Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.5.1.zip) e abra **GitTrama.exe** na pasta extraída. O app usa a instalação local do Git para Windows e reaproveita os repositórios recentes da instalação anterior do Marco.
 
 ## Operações
+
+- **Pastas de outro usuário do Windows.** Se o Git recusar a pasta (comum em discos externos ou após reinstalar o Windows), o app oferece Confiar nesta pasta e abrir. A liberação fica só no GitTrama, sem alterar a configuração global do Git.
 
 - **Histórico e branches.** Grafo paginado com relações entre pais e filhos, branches locais e remotas, tags, diff de commit, troca, criação e renomeação de branches.
 - **Alterações e commits.** Diff da pasta e do index, inclusão e retirada de arquivos do stage (um a um ou todos) e por trechos: no diff de um arquivo, cada trecho tem os botões Incluir trecho, Descartar trecho ou, no stage, Retirar trecho. Clicando nas linhas + ou − dá para escolher só algumas linhas do trecho, descarte de alterações com confirmação, commits com mensagem de várias linhas (Ctrl+Enter) e correção do último commit (amend).
