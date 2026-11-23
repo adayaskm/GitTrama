@@ -9,7 +9,7 @@ Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.6.0.zip) e 
 ## Interface
 
 - **Abas.** Cada repositório aberto fica numa aba, que lembra a própria visão. A barra lateral esquerda tem Abrir, Clonar, Criar e os recentes.
-- **Tema.** Claro, escuro ou do sistema (botão no rodapé da barra lateral ou pela paleta).
+- **Tema.** Escuro por padrão; também claro ou do sistema (botão no rodapé da barra lateral ou pela paleta).
 - **Paleta de comandos (Ctrl+K).** Busca aproximada por todas as ações: abrir recentes, trocar de visão, fetch/pull/push, stash, branch, tema e outras.
 - **Atalhos.** Ctrl+K paleta · Ctrl+Z desfazer · Ctrl+Shift+Z ou Ctrl+Y refazer · F5 atualizar · Ctrl+F buscar commits · Ctrl+1…7 visões · Ctrl+O abrir · Ctrl+W fechar aba · Ctrl+Tab próxima aba · Ctrl+Enter commit · Esc fecha o painel.
 

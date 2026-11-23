@@ -513,7 +513,7 @@ function App() {
   const view: View = (repo && viewMap[repo.path]) || 'history'
   const setView = useCallback((next: View) => { if (repo) setViewMap(map => ({ ...map, [repo.path]: next })) }, [repo?.path])
   const [undo, setUndo] = useState<UndoState>({ undo: null, redo: null })
-  const [theme, setTheme] = useState<Theme>(() => stored('gittrama.theme', 'system', ['system', 'light', 'dark'] as const))
+  const [theme, setTheme] = useState<Theme>(() => stored('gittrama.theme', 'dark', ['system', 'light', 'dark'] as const))
   const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
   const dark = theme === 'dark' || (theme === 'system' && systemDark)
   useEffect(() => {
