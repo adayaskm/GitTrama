@@ -1,0 +1,20 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { MarcoApi } from './contracts.ts'
+
+const api: MarcoApi = {
+  initial: () => ipcRenderer.invoke('marco:initial'),
+  browse: () => ipcRenderer.invoke('marco:browse'),
+  openRecent: path => ipcRenderer.invoke('marco:recent', path),
+  refresh: () => ipcRenderer.invoke('marco:refresh'),
+  overview: repo => ipcRenderer.invoke('marco:overview', repo),
+  history: (repo, offset, tips) => ipcRenderer.invoke('marco:history', repo, offset, tips),
+  diff: (repo, query) => ipcRenderer.invoke('marco:diff', repo, query),
+  act: (repo, action) => ipcRenderer.invoke('marco:act', repo, action),
+  reviewRemotes: repo => ipcRenderer.invoke('marco:review-remotes', repo),
+  reviewConnect: (repo, remote, token) => ipcRenderer.invoke('marco:review-connect', repo, remote, token),
+  reviewDisconnect: (repo, remote) => ipcRenderer.invoke('marco:review-disconnect', repo, remote),
+  reviewList: (repo, remote, page) => ipcRenderer.invoke('marco:review-list', repo, remote, page),
+  reviewCreate: (repo, remote, draft) => ipcRenderer.invoke('marco:review-create', repo, remote, draft),
+  reviewOpen: (repo, remote, number) => ipcRenderer.invoke('marco:review-open', repo, remote, number),
+}
+contextBridge.exposeInMainWorld('marco', api)

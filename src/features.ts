@@ -1,0 +1,283 @@
+import { lstat, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import type { Action, Commit, DiffQuery, HistoryPage, Overview, Ref, Repository, Stash, Worktree } from './contracts.ts'
+import { GitError, inspectRepository, runGit } from './git.ts'
+
+const fullOid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+const pageSize = 120
+export const diffLimit = 240000
+
+function oid(value: unknown): string {
+  if (typeof value !== 'string' || !fullOid.test(value)) throw new GitError('Identificador de commit inválido.')
+  return value
+}
+
+function lines(input: string) {
+  return input.replace(/\r?\n$/, '').split(/\r?\n/).filter(Boolean)
+}
+
+function parseRefs(value: string): Ref[] {
+  return lines(value).flatMap(line => {
+    const [name, object, peeled, upstream, symbolic, kind, peeledKind] = line.split('\0')
+    if (symbolic || !name || (peeledKind || kind) !== 'commit') return []
+    const type = name.startsWith('refs/heads/') ? 'local' : name.startsWith('refs/remotes/') ? 'remote' : 'tag'
+    return [{ name, short: name.replace(/^refs\/(?:heads|remotes|tags)\//, ''), oid: peeled || object, upstream: upstream || null, type }]
+  })
+}
+
+function parseWorktrees(value: string): Worktree[] {
+  return value.split('\0\0').filter(Boolean).flatMap(record => {
+    const fields = record.split('\0')
+    const root = fields.find(field => field.startsWith('worktree '))?.slice(9)
+    return root ? [{
+      path: root,
+      branch: fields.find(field => field.startsWith('branch '))?.slice(7).replace(/^refs\/heads\//, '') ?? null,
+      head: fields.find(field => field.startsWith('HEAD '))?.slice(5) ?? null,
+      locked: fields.some(field => field === 'locked' || field.startsWith('locked ')),
+      bare: fields.includes('bare'),
+    }] : []
+  })
+}
+
+function parseStashes(value: string): Stash[] {
+  return lines(value).map(line => {
+    const [key, oid, subject] = line.split('\0')
+    return { key, oid, subject }
+  })
+}
+
+export async function readOverview(git: string, repo: Repository): Promise<Overview> {
+  const run = (args: string[]) => runGit(git, repo.path, args)
+  const exists = async (relative: string) => stat(path.join(repo.gitDir, relative)).then(() => true, () => false)
+  const [refs, remotes, stashes, worktrees, rebase, merge, cherry] = await Promise.all([
+    run(['for-each-ref', '--sort=refname', '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(symref)%00%(objecttype)%00%(*objecttype)', 'refs/heads', 'refs/remotes', 'refs/tags']),
+    run(['remote']),
+    run(['stash', 'list', '--format=%gd%x00%H%x00%s']),
+    run(['worktree', 'list', '--porcelain', '-z']),
+    Promise.all([exists('rebase-merge'), exists('rebase-apply')]).then(items => items.some(Boolean)),
+    exists('MERGE_HEAD'),
+    exists('CHERRY_PICK_HEAD'),
+  ])
+  return {
+    refs: parseRefs(refs), remotes: lines(remotes), stashes: parseStashes(stashes),
+    worktrees: parseWorktrees(worktrees), operation: rebase ? 'rebase' : merge ? 'merge' : cherry ? 'cherry-pick' : null,
+  }
+}
+
+export async function readHistory(git: string, repo: Repository, offset: number, tips: string[]): Promise<HistoryPage> {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) throw new GitError('Página de histórico inválida.')
+  const hashes = [...new Set(tips.map(oid))]
+  if (!hashes.length) return { commits: [], more: false }
+  const value = await runGit(git, repo.path, [
+    'log', '--topo-order', '--no-show-signature', '-z', '--format=%H%x00%P%x00%an%x00%aI%x00%s',
+    '--skip=' + offset, '--max-count=' + (pageSize + 1), '--stdin', '--',
+  ], false, hashes.join('\n') + '\n', 45000)
+  const parts = value.split('\0')
+  const commits: Commit[] = []
+  for (let index = 0; index + 4 < parts.length; index += 5) {
+    const [oid, parents, author, date, subject] = parts.slice(index, index + 5)
+    commits.push({ oid, parents: parents ? parents.split(' ') : [], author, date, subject })
+  }
+  return { commits: commits.slice(0, pageSize), more: commits.length > pageSize }
+}
+
+function liveChange(repo: Repository, file: unknown) {
+  const item = repo.changes.find(change => change.path === file)
+  if (!item) throw new GitError('O arquivo já não está na lista de alterações. Atualize o repositório.')
+  return item
+}
+
+function paths(change: Repository['changes'][number]) {
+  return change.originalPath && change.index !== 'C' && change.worktree !== 'C'
+    ? [change.path, change.originalPath] : [change.path]
+}
+
+async function ordinaryFile(root: string, relative: string) {
+  const file = path.resolve(root, relative)
+  const metadata = await lstat(file)
+  if (!metadata.isFile()) throw new GitError('Prévia disponível para arquivos regulares.')
+  const resolved = await realpath(file)
+  const relation = path.relative(root, resolved)
+  if (!relation || relation === '..' || relation.startsWith('..' + path.sep) || path.isAbsolute(relation)) {
+    throw new GitError('Arquivo fora do repositório.')
+  }
+  return { file: resolved, metadata }
+}
+
+async function workingConflict(root: string, name: string) {
+  const { file, metadata } = await ordinaryFile(root, name)
+  if (metadata.size > diffLimit) throw new GitError('Arquivo acima do limite do editor.')
+  const bytes = await readFile(file)
+  if (bytes.includes(0) || bytes.length > diffLimit) throw new GitError('O editor aceita arquivos de texto UTF-8 dentro do limite de tamanho.')
+  try {
+    const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    return { file, mode: metadata.mode & 0o777, content }
+  } catch { throw new GitError('O arquivo não está em UTF-8.') }
+}
+
+const diffArgs = ['--no-ext-diff', '--no-textconv', '--no-color', '--find-renames']
+
+export async function readDiff(git: string, repo: Repository, query: DiffQuery): Promise<string> {
+  let output: string
+  if (query.source === 'commit') {
+    const commit = oid(query.oid)
+    output = await runGit(git, repo.path, ['show', '--format=', '--first-parent', '--diff-merges=first-parent', ...diffArgs, commit, '--'])
+  } else if (query.source === 'review') {
+    const head = oid(query.oid)
+    const base = query.baseOid
+      ? oid(query.baseOid)
+      : (await readOverview(git, repo)).refs.find(ref => ref.type === 'remote' && ref.short === query.remote + '/' + query.base)?.oid
+    if (!base) throw new GitError('Faça fetch do remoto para comparar as duas branches.')
+    try { output = await runGit(git, repo.path, ['diff', ...diffArgs, base + '...' + head, '--']) }
+    catch { throw new GitError('Faça fetch do remoto para obter os commits da revisão.') }
+  } else {
+    const change = liveChange(repo, query.path)
+    if (query.source === 'conflict') {
+      if (change.kind !== 'conflict') throw new GitError('O arquivo já não está em conflito.')
+      if (query.side === 'working') return (await workingConflict(repo.path, change.path)).content
+      const stage = { base: 1, ours: 2, theirs: 3 }[query.side]
+      if (!stage) throw new GitError('Versão do conflito inválida.')
+      const entries = await runGit(git, repo.path, ['ls-files', '--unmerged', '--', change.path])
+      if (!lines(entries).some(line => line.split('\t')[0].endsWith(' ' + stage))) return 'Arquivo ausente nesta versão.'
+      output = await runGit(git, repo.path, ['show', ':' + stage + ':' + change.path])
+      if (output.includes('\0')) return 'Esta versão é binária.'
+    } else if (query.source === 'worktree' && change.kind === 'untracked') {
+      const { metadata } = await ordinaryFile(repo.path, change.path)
+      if (metadata.size > 2 * 1024 * 1024) return 'Arquivo acima do limite de prévia de 2 MB.'
+      output = await runGit(git, repo.path, ['diff', '--no-index', ...diffArgs, '--', '/dev/null', change.path], true)
+    } else if (query.source === 'index' || query.source === 'worktree') {
+      output = await runGit(git, repo.path, ['diff', ...diffArgs, ...(query.source === 'index' ? ['--cached'] : []), '--', ...paths(change)])
+    } else {
+      throw new GitError('Tipo de comparação inválido.')
+    }
+  }
+  return output.length > diffLimit ? output.slice(0, diffLimit) + '\n\n[Prévia truncada]\n' : output
+}
+
+export async function executeAction(git: string, repo: Repository, action: Action, destination?: string): Promise<void> {
+  const run = (args: string[], timeout = 15000) => runGit(git, repo.path, args, false, undefined, timeout)
+  const overview = await readOverview(git, repo)
+  const local = (name: string) => {
+    const ref = overview.refs.find(ref => ref.type === 'local' && ref.short === name)
+    if (!ref || name.startsWith('-')) throw new GitError('Branch local não encontrada.')
+    return ref
+  }
+  const validateName = async (name: unknown) => {
+    if (typeof name !== 'string' || !name || name.startsWith('-') || name.length > 240) throw new GitError('Nome de branch inválido.')
+    try { await run(['check-ref-format', 'refs/heads/' + name]) }
+    catch { throw new GitError('Nome de branch inválido.') }
+    return name
+  }
+  const stash = (hash: unknown) => {
+    const item = overview.stashes.find(stash => stash.oid === hash)
+    if (!item) throw new GitError('Stash não encontrado.')
+    return item.key
+  }
+  const message = (value: unknown) => {
+    if (typeof value !== 'string' || value.includes('\0') || !value.trim() || value.length > 10000) throw new GitError('Informe uma mensagem válida.')
+    return value.trim()
+  }
+  if (repo.kind === 'bare' && action.type !== 'fetch' && action.type !== 'worktreeAdd' && action.type !== 'worktreeRemove') {
+    throw new GitError('Esta operação precisa de uma pasta de trabalho.')
+  }
+  switch (action.type) {
+    case 'switch': await run(['switch', '--no-guess', local(action.branch).short]); return
+    case 'create': await run(['switch', '-c', await validateName(action.branch)]); return
+    case 'rename': await run(['branch', '-m', local(action.from).short, await validateName(action.to)]); return
+    case 'stage': {
+      const change = liveChange(repo, action.path)
+      await run(['add', '--', ...(change.worktree === 'R' ? paths(change) : [change.path])])
+      return
+    }
+    case 'unstage': {
+      const change = liveChange(repo, action.path)
+      if (change.kind === 'conflict') throw new GitError('Resolva o conflito antes de retirar o arquivo do stage.')
+      await run(repo.head ? ['restore', '--staged', '--', ...paths(change)] : ['rm', '--cached', '-f', '--', ...paths(change)])
+      return
+    }
+    case 'commit': await run(['commit', '-m', message(action.message)], 120000); return
+    case 'fetch':
+    case 'pull':
+    case 'push': {
+      if (!overview.remotes.includes(action.remote) || action.remote.startsWith('-')) throw new GitError('Remoto não encontrado.')
+      if (action.type === 'fetch') await run(['fetch', '--', action.remote], 120000)
+      else {
+        if (!repo.branch) throw new GitError('Selecione uma branch primeiro.')
+        if (action.type === 'push') await run(['push', '--set-upstream', '--', action.remote, 'refs/heads/' + repo.branch], 120000)
+        else {
+          const ref = local(repo.branch)
+          const remoteHead = ref.upstream?.startsWith(action.remote + '/') ? ref.upstream.slice(action.remote.length + 1) : repo.branch
+          await run(['pull', '--ff-only', '--', action.remote, 'refs/heads/' + remoteHead], 120000)
+        }
+      }
+      return
+    }
+    case 'merge': await run(['merge', '--no-edit', local(action.branch).name], 120000); return
+    case 'rebase': await run(['rebase', local(action.branch).name], 120000); return
+    case 'cherryPick': await run(['cherry-pick', oid(action.oid)], 120000); return
+    case 'operation': {
+      if (overview.operation !== action.operation || !['continue', 'skip', 'abort'].includes(action.step)
+        || (action.operation === 'merge' && action.step === 'skip')) throw new GitError('A operação solicitada não está em andamento.')
+      await run([action.operation, '--' + action.step], 120000)
+      return
+    }
+    case 'resolve': {
+      const change = liveChange(repo, action.path)
+      if (change.kind !== 'conflict') throw new GitError('O arquivo já não está em conflito.')
+      if (action.side === 'edited') { await run(['add', '--', change.path]); return }
+      if (action.side !== 'ours' && action.side !== 'theirs') throw new GitError('Versão do conflito inválida.')
+      const entries = await run(['ls-files', '--unmerged', '--', change.path])
+      const stage = action.side === 'ours' ? ' 2' : ' 3'
+      if (!lines(entries).some(line => line.split('\t')[0].endsWith(stage))) await run(['rm', '--', change.path])
+      else {
+        await run(['checkout', '--' + action.side, '--', change.path])
+        await run(['add', '--', change.path])
+      }
+      return
+    }
+    case 'editConflict': {
+      const change = liveChange(repo, action.path)
+      if (change.kind !== 'conflict' || typeof action.expected !== 'string' || typeof action.content !== 'string'
+        || Buffer.byteLength(action.content) > diffLimit || action.content.includes('\0')) throw new GitError('Edição de conflito inválida.')
+      const live = await workingConflict(repo.path, change.path)
+      if (live.content !== action.expected) throw new GitError('O arquivo mudou fora do app. Reabra o editor para evitar sobrescrever alterações.')
+      let proposed = /\r\n/.test(live.content) ? action.content.replace(/\r?\n/g, '\r\n') : action.content
+      if (live.content.startsWith('\uFEFF') && !proposed.startsWith('\uFEFF')) proposed = '\uFEFF' + proposed
+      const temporary = path.join(path.dirname(live.file), '.gittrama-' + randomUUID() + '.tmp')
+      try {
+        await writeFile(temporary, proposed, { flag: 'wx', mode: live.mode })
+        if ((await workingConflict(repo.path, change.path)).content !== action.expected) throw new GitError('O arquivo foi alterado durante a edição. Reabra o editor.')
+        await rename(temporary, live.file)
+      } finally { await rm(temporary, { force: true }).catch(() => {}) }
+      await run(['add', '--', change.path])
+      return
+    }
+    case 'stashSave': await run(['stash', 'push', '--include-untracked', '-m', message(action.message)], 120000); return
+    case 'stashApply': await run(['stash', 'apply', stash(action.oid)], 120000); return
+    case 'stashPop': await run(['stash', 'pop', stash(action.oid)], 120000); return
+    case 'stashDrop': await run(['stash', 'drop', stash(action.oid)]); return
+    case 'worktreeAdd':
+      if (!destination || !path.isAbsolute(destination)) throw new GitError('Selecione a pasta da worktree.')
+      await run(['worktree', 'add', '--', destination, local(action.branch).short], 120000); return
+    case 'worktreeRemove': {
+      const item = overview.worktrees.find(worktree => worktree.path === action.path)
+      if (!item || item.bare || item.locked || path.normalize(item.path) === path.normalize(repo.path)) {
+        throw new GitError('A worktree está ativa, bloqueada ou não está disponível.')
+      }
+      await run(['worktree', 'remove', '--', item.path], 120000); return
+    }
+    default: throw new GitError('Operação indisponível.')
+  }
+}
+
+export async function refreshAfterAction(git: string, repo: Repository, action: Action, destination?: string) {
+  let message: string | undefined
+  try { await executeAction(git, repo, action, destination) }
+  catch (error) {
+    if (!(error instanceof GitError)) throw error
+    message = error.message
+  }
+  const repository = await inspectRepository(git, repo.path)
+  return { repository, message }
+}

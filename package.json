@@ -1,0 +1,31 @@
+{
+  "name": "gittrama",
+  "productName": "GitTrama",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Cliente Git visual para Windows com grafo de commits, branches e diffs.",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "package:win": "npm run build && node scripts/package-windows.mjs",
+    "start": "electron ."
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.4.1",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}
