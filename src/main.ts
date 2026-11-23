@@ -3,8 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { watch, type FSWatcher } from 'node:fs'
 import path from 'node:path'
-import type { Action, DiffQuery, Recent, Repository, Result, ReviewDraft } from './contracts.ts'
-import { GitError, inspectRepository, locateGit, runGit, setTrustedDirectories } from './git.ts'
+import type { Action, DiffQuery, Recent, RemoteProgress, Repository, Result, ReviewDraft } from './contracts.ts'
+import { GitError, inspectRepository, locateGit, runGit, runGitStreaming, setTrustedDirectories } from './git.ts'
+import { blame, cloneSource, commitRange, fileLog, folderName, listFiles, searchCommits } from './tools.ts'
+import { captureUndoState, performUndo, recordUndo, undoState } from './undo.ts'
+import { readdir } from 'node:fs/promises'
 import { readDiff, readHistory, readOverview, refreshAfterAction } from './features.ts'
 import { createReview, listReviews, providerProject, providerRequest, reviewAddress } from './providers.ts'
 import { connected, getToken, saveToken } from './vault.ts'
@@ -19,6 +22,13 @@ const assets = new Map([
 const dataOverride = process.env.GITTRAMA_USER_DATA ?? process.env.MARCO_USER_DATA
 if (dataOverride && path.isAbsolute(dataOverride)) app.setPath('userData', dataOverride)
 app.setName('GitTrama')
+// Só para o smoke test automatizado: responde aos seletores de pasta sem abrir a janela nativa.
+const testPicks = (process.env.GITTRAMA_TEST_PICKS ?? '').split(path.delimiter).filter(item => path.isAbsolute(item))
+async function pickFolder(owner: BrowserWindow, title: string, create: boolean) {
+  if (testPicks.length) return testPicks.shift()!
+  const picked = await dialog.showOpenDialog(owner, { title, properties: create ? ['openDirectory', 'createDirectory'] : ['openDirectory'] })
+  return picked.canceled ? null : picked.filePaths[0] ?? null
+}
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'gittrama', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -133,7 +143,33 @@ async function openRepository(directory: string, remember = true): Promise<Resul
   }
 }
 
-let pendingTrust: { untrusted: string; directory: string } | null = null
+function startProgress(action: RemoteProgress['action']) {
+  const controller = new AbortController()
+  let lastSent = 0
+  let pending: string | null = null
+  let flush: NodeJS.Timeout | null = null
+  const send = (line: string | null) => {
+    if (window && !window.isDestroyed()) window.webContents.send('marco:progress', line === null ? null : { action, line })
+  }
+  const progress = (line: string) => {
+    pending = line.slice(0, 300)
+    const wait = 120 - (Date.now() - lastSent)
+    if (wait <= 0) { lastSent = Date.now(); send(pending); pending = null }
+    else if (!flush) flush = setTimeout(() => { flush = null; if (pending) { lastSent = Date.now(); send(pending); pending = null } }, wait)
+  }
+  remoteOperation = controller
+  send('Iniciando ' + action + '…')
+  return {
+    context: { signal: controller.signal, progress },
+    done: () => {
+      if (remoteOperation === controller) remoteOperation = null
+      if (flush) clearTimeout(flush)
+      send(null)
+    },
+  }
+}
+
+let pendingTrust:{ untrusted: string; directory: string } | null = null
 let trustedList: string[] = []
 
 function trustPath() {
@@ -218,8 +254,8 @@ else {
     }))
     register('marco:browse', () => exclusive(async () => {
       if (!window) return null
-      const result = await dialog.showOpenDialog(window, { properties: ['openDirectory'], title: 'Abrir repositório Git' })
-      return result.canceled ? null : openRepository(result.filePaths[0])
+      const picked = await pickFolder(window, 'Abrir repositório Git', false)
+      return picked ? openRepository(picked) : null
     }))
     register('marco:recent', directory => exclusive(async () => {
       if (typeof directory !== 'string' || !recent.some(item => item.path === directory)) {
@@ -278,35 +314,57 @@ else {
         }
         const current = await inspectRepository(git, repo.path)
         const remoteAction = action.type === 'fetch' || action.type === 'pull' || action.type === 'push'
-        const controller = remoteAction ? new AbortController() : null
-        let lastSent = 0
-        let pending: string | null = null
-        let flush: NodeJS.Timeout | null = null
-        const send = (line: string | null) => {
-          if (window && !window.isDestroyed()) window.webContents.send('marco:progress', line === null ? null : { action: action.type, line })
-        }
-        const progress = (line: string) => {
-          pending = line.slice(0, 300)
-          const wait = 120 - (Date.now() - lastSent)
-          if (wait <= 0) { lastSent = Date.now(); send(pending); pending = null }
-          else if (!flush) flush = setTimeout(() => { flush = null; if (pending) { lastSent = Date.now(); send(pending); pending = null } }, wait)
-        }
-        remoteOperation = controller
-        if (remoteAction) send('Iniciando ' + action.type + '…')
+        const reporter = remoteAction ? startProgress(action.type as RemoteProgress['action']) : null
+        const before = await captureUndoState(git, current, action)
         try {
-          const result = await refreshAfterAction(git, current, action, destination, controller ? { signal: controller.signal, progress } : {})
-          if (controller?.signal.aborted) {
+          const result = await refreshAfterAction(git, current, action, destination, reporter?.context ?? {})
+          if (reporter?.context.signal?.aborted) {
             const locked = await stat(path.join(result.repository.gitDir, 'index.lock')).then(() => true, () => false)
             result.message = 'Operação cancelada.' + (locked ? ' O Git deixou o arquivo index.lock; feche outros programas Git e remova-o se o problema persistir.' : '')
           }
+          if (!result.message) await recordUndo(git, result.repository, action, before)
           active = result.repository
           return result
         } finally {
-          remoteOperation = null
-          if (flush) clearTimeout(flush)
-          if (remoteAction) send(null)
+          reporter?.done()
         }
       })
+    }))
+    register('marco:clone', (source, name) => exclusive(async (): Promise<Result<Repository> | null> => {
+      let url: string
+      let folder: string
+      try { url = cloneSource(source); folder = folderName(name) }
+      catch (error) { return { ok: false, message: error instanceof GitError ? error.message : 'Dados inválidos.' } }
+      if (!window) return null
+      const parent = await pickFolder(window, 'Onde salvar o repositório clonado', true)
+      if (!parent) return null
+      const destination = path.join(parent, folder)
+      const existing = await readdir(destination).catch(() => null)
+      if (existing && existing.length) return { ok: false, message: 'A pasta ' + destination + ' já existe e não está vazia.' }
+      const reporter = startProgress('clone')
+      try {
+        const git = await locateGit()
+        await runGitStreaming(git, parent, ['clone', '--progress', '--', url, destination], reporter.context)
+      } catch (error) {
+        if (reporter.context.signal?.aborted) await rm(destination, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+        return { ok: false, message: error instanceof GitError ? error.message : 'Não foi possível clonar.' }
+      } finally { reporter.done() }
+      return openRepository(destination)
+    }))
+    register('marco:init', () => exclusive(async (): Promise<Result<Repository> | null> => {
+      if (!window) return null
+      const directory = await pickFolder(window, 'Pasta do novo repositório', true)
+      if (!directory) return null
+      try {
+        const git = await locateGit()
+        const top = await runGit(git, directory, ['rev-parse', '--show-toplevel']).then(value => value.trim(), () => '')
+        if (!top || path.resolve(top).toLowerCase() !== path.resolve(directory).toLowerCase()) {
+          await runGit(git, directory, ['init', '-b', 'main'])
+        }
+      } catch (error) {
+        return { ok: false, message: error instanceof GitError ? error.message : 'Não foi possível criar o repositório.' }
+      }
+      return openRepository(directory)
     }))
     register('marco:trust', untrusted => exclusive(async (): Promise<Result<Repository>> => {
       // Só aceita a pasta que o próprio Git acabou de recusar, nunca um caminho arbitrário do renderer.
@@ -320,6 +378,18 @@ else {
       await saveTrusted().catch(error => console.error('Não foi possível salvar as pastas confiáveis.', error))
       return openRepository(directory)
     }))
+    register('marco:files', key => exclusive(() => forActive(key, listFiles)))
+    register('marco:file-log', (key, file) => exclusive(() => forActive(key, (git, repo) => fileLog(git, repo, file))))
+    register('marco:blame', (key, file, revision) => exclusive(() => forActive(key, (git, repo) => blame(git, repo, file, revision ?? null))))
+    register('marco:search', (key, query, mode) => exclusive(() => forActive(key, (git, repo) => searchCommits(git, repo, query, mode))))
+    register('marco:range', (key, base) => exclusive(() => forActive(key, async (git, repo) => commitRange(git, await inspectRepository(git, repo.path), base))))
+    register('marco:undo-state', key => (active && active.path === key ? undoState(active) : { undo: null, redo: null }))
+    register('marco:undo', (key, direction) => exclusive(() => forActive(key, async (git, repo) => {
+      if (direction !== 'undo' && direction !== 'redo') throw new GitError('Direção inválida.')
+      const message = await performUndo(git, await inspectRepository(git, repo.path), direction)
+      active = await inspectRepository(git, repo.path)
+      return { repository: active, message }
+    })))
     register('marco:cancel', async () => {
       if (!remoteOperation) return false
       remoteOperation.abort()

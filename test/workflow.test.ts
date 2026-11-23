@@ -101,7 +101,7 @@ test('fluxo Git real com branches, diff, commits, remotos, stash, conflitos e wo
     assert.equal((await snapshot()).upstream, 'origin/main')
     assert.equal((await inspectRepository(git, bare)).head, restoredCommit)
 
-    const batch = Array.from({ length: 125 }, (_, i) => {
+    const batch = Array.from({ length: 405 }, (_, i) => {
       const subject = 'Paginação ' + i
       return 'commit refs/heads/longo\ncommitter Fixture <fixture@example.invalid> 1700000000 +0000\ndata '
         + Buffer.byteLength(subject) + '\n' + subject + '\n' + (i === 0 ? 'from ' + initial + '\n' : '') + '\n'
@@ -110,11 +110,11 @@ test('fluxo Git real com branches, diff, commits, remotos, stash, conflitos e wo
     const tip = (await run(repo, 'rev-parse', 'refs/heads/longo')).trim()
     const first = await readHistory(git, await snapshot(), 0, [tip])
     const second = await readHistory(git, await snapshot(), first.commits.length, [tip])
-    assert.equal(first.commits.length, 120)
+    assert.equal(first.commits.length, 400)
     assert.equal(first.more, true)
     assert.equal(second.commits.length, 6)
     assert.equal(second.more, false)
-    assert.equal(new Set([...first.commits, ...second.commits].map(commit => commit.oid)).size, 126)
+    assert.equal(new Set([...first.commits, ...second.commits].map(commit => commit.oid)).size, 406)
   } finally {
     await rm(base, { recursive: true, force: true })
   }

@@ -1,41 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Commit, Ref } from './contracts.ts'
+import { placeCommits, type Row } from './layout.ts'
+import { relativeDate } from './shared.ts'
+import { Avatar } from './ui/common.tsx'
 
 const colors = ['#399687', '#a674d6', '#d78b40', '#5b8cdb', '#bd639d', '#738e42']
 const height = 41
 const pitch = 14
-type Segment = { from: number; to: number; part: 'in' | 'out' | 'through'; color: number }
-type Row = { lane: number; segments: Segment[] }
-
-export function placeCommits(commits: Commit[]): Row[] {
-  const frontier = new Map<number, string>()
-  const lanes = new Map<string, number>()
-  let firstFree = 0
-  const reserve = (id: string, lane: number) => {
-    frontier.set(lane, id)
-    lanes.set(id, lane)
-    while (frontier.has(firstFree)) firstFree++
-  }
-  return commits.map(commit => {
-    const lane = lanes.get(commit.oid) ?? firstFree
-    const segments: Segment[] = []
-    for (const slot of frontier.keys()) {
-      if (slot !== lane) segments.push({ from: slot, to: slot, part: 'through', color: slot })
-    }
-    if (frontier.delete(lane)) {
-      lanes.delete(commit.oid)
-      firstFree = Math.min(firstFree, lane)
-      segments.push({ from: lane, to: lane, part: 'in', color: lane })
-    }
-    commit.parents.forEach((parent, index) => {
-      const existing = lanes.get(parent)
-      const next = existing ?? (index === 0 && !frontier.has(lane) ? lane : firstFree)
-      if (existing === undefined) reserve(parent, next)
-      segments.push({ from: lane, to: next, part: 'out', color: next })
-    })
-    return { lane, segments }
-  })
-}
+export { placeCommits } from './layout.ts'
 
 function Lanes({ row, width }: { row: Row; width: number }) {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -66,14 +38,19 @@ function Lanes({ row, width }: { row: Row; width: number }) {
   return <canvas aria-hidden="true" ref={canvas} style={{ width, height }} />
 }
 
-export function CommitGraph({ commits, refs, head, selected, select, more, load, loading }: {
-  commits: Commit[]; refs: Ref[]; head: string | null; selected: string | null;
-  select: (commit: Commit) => void; more: boolean; load: () => void; loading: boolean
+
+export const branchMime = 'application/x-gittrama-branch'
+
+export function CommitGraph({ commits, refs, head, current, selected, select, more, load, loading, flat, drop, context }: {
+  commits: Commit[]; refs: Ref[]; head: string | null; current: string | null; selected: string | null;
+  select: (commit: Commit) => void; more: boolean; load: () => void; loading: boolean; flat?: boolean;
+  drop?: (branch: string, target: Commit) => void; context?: (commit: Commit, x: number, y: number) => void
 }) {
   const viewport = useRef<HTMLDivElement>(null)
   const [scroll, setScroll] = useState(0)
   const [visibleHeight, setVisibleHeight] = useState(440)
-  const rows = useMemo(() => placeCommits(commits), [commits])
+  const [over, setOver] = useState<string | null>(null)
+  const rows = useMemo(() => flat ? [] : placeCommits(commits), [commits, flat])
   const decorations = useMemo(() => {
     const result = new Map<string, Ref[]>()
     refs.forEach(ref => {
@@ -81,8 +58,9 @@ export function CommitGraph({ commits, refs, head, selected, select, more, load,
       list.push(ref)
       result.set(ref.oid, list)
     })
+    for (const list of result.values()) list.sort((a, b) => Number(b.short === current) - Number(a.short === current) || ['local', 'remote', 'tag'].indexOf(a.type) - ['local', 'remote', 'tag'].indexOf(b.type))
     return result
-  }, [refs])
+  }, [refs, current])
   useEffect(() => {
     const element = viewport.current
     if (!element) return
@@ -90,39 +68,74 @@ export function CommitGraph({ commits, refs, head, selected, select, more, load,
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
+  useEffect(() => {
+    if (!selected || !viewport.current) return
+    const index = commits.findIndex(commit => commit.oid === selected)
+    if (index < 0) return
+    const top = index * height
+    const element = viewport.current
+    if (top < element.scrollTop || top + height > element.scrollTop + element.clientHeight) element.scrollTo({ top: Math.max(0, top - element.clientHeight / 3) })
+  }, [selected, commits])
   const start = Math.max(0, Math.min(Math.floor(scroll / height) - 4, Math.max(0, commits.length - 4)))
   const end = Math.min(commits.length, start + Math.ceil(visibleHeight / height) + 9)
-  const width = Math.min(205, 20 + pitch * rows.reduce((max, row) =>
+  const width = flat ? 0 : Math.min(205, 20 + pitch * rows.reduce((max, row) =>
     row.segments.reduce((largest, segment) => Math.max(largest, segment.from, segment.to), Math.max(max, row.lane)), 0))
   return <>
-    <div className="graph-scroll" ref={viewport} onScroll={event => setScroll(event.currentTarget.scrollTop)} aria-label="Grafo de commits">
+    <div className="graph-scroll" ref={viewport} onScroll={event => {
+      const element = event.currentTarget
+      setScroll(element.scrollTop)
+      // Carrega a próxima página antes de chegar ao fim.
+      if (more && !loading && element.scrollTop + element.clientHeight > element.scrollHeight - height * 40) load()
+    }} aria-label="Grafo de commits">
       {!commits.length && <p className="no-changes">{loading ? 'Carregando histórico…' : 'Nenhum commit para mostrar.'}</p>}
       <div style={{ height: commits.length * height, position: 'relative' }}>
         <div style={{ position: 'absolute', insetInline: 0, top: start * height }}>
           {commits.slice(start, end).map((commit, index) => {
             const labels = decorations.get(commit.oid) ?? []
-            return <button className="graph-row" key={commit.oid} aria-pressed={commit.oid === selected}
-              title={commit.subject} onClick={() => select(commit)}
+            return <div role="button" tabIndex={0} className={'graph-row' + (over === commit.oid ? ' drop-over' : '')} key={commit.oid}
+              aria-pressed={commit.oid === selected} title={commit.subject} onClick={() => select(commit)}
+              onContextMenu={context ? event => { event.preventDefault(); select(commit); context(commit, event.clientX, event.clientY) } : undefined}
+              onDragOver={drop ? event => {
+                if (!event.dataTransfer.types.includes(branchMime)) return
+                event.preventDefault()
+                event.dataTransfer.dropEffect = 'move'
+                if (over !== commit.oid) setOver(commit.oid)
+              } : undefined}
+              onDragLeave={drop ? () => setOver(value => value === commit.oid ? null : value) : undefined}
+              onDrop={drop ? event => {
+                const branch = event.dataTransfer.getData(branchMime)
+                setOver(null)
+                if (!branch) return
+                event.preventDefault()
+                drop(branch, commit)
+              } : undefined}
               onKeyDown={event => {
+                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(commit); return }
                 const delta = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
                 if (!delta) return
                 const next = start + index + delta
                 if (!commits[next]) return
                 event.preventDefault()
-                viewport.current?.querySelector<HTMLElement>('[data-commit="' + commits[next].oid + '"]')?.focus()
-                if (next < start || next >= end) viewport.current?.scrollTo({ top: next * height })
                 select(commits[next])
+                requestAnimationFrame(() => viewport.current?.querySelector<HTMLElement>('[data-commit="' + commits[next].oid + '"]')?.focus())
               }} data-commit={commit.oid}>
-              <Lanes row={rows[start + index]} width={width} />
+              {flat ? <span /> : <Lanes row={rows[start + index]} width={width} />}
               <span className="graph-subject">
                 {commit.oid === head && <span className="ref head-ref">HEAD</span>}
-                {labels.slice(0, 2).map(ref => <span key={ref.name} title={ref.name} className={'ref ref-' + ref.type}>{ref.short}</span>)}
-                {labels.length > 2 && <span className="ref" title={labels.slice(2).map(ref => ref.name).join('\n')}>+{labels.length - 2}</span>}
-                <span>{commit.subject || '(sem mensagem)'}</span>
+                {labels.slice(0, 3).map(ref => <span key={ref.name} title={ref.name + (ref.type === 'local' && drop ? '\nArraste para outro commit para fazer merge ou rebase.' : '')}
+                  className={'ref ref-' + ref.type + (ref.short === current && ref.type === 'local' ? ' ref-current' : '')}
+                  draggable={ref.type === 'local' && !!drop}
+                  onDragStart={ref.type === 'local' && drop ? event => {
+                    event.stopPropagation()
+                    event.dataTransfer.setData(branchMime, ref.short)
+                    event.dataTransfer.effectAllowed = 'move'
+                  } : undefined}>{ref.short}</span>)}
+                {labels.length > 3 && <span className="ref" title={labels.slice(3).map(ref => ref.name).join('\n')}>+{labels.length - 3}</span>}
+                <span className="graph-text">{commit.subject || '(sem mensagem)'}</span>
               </span>
-              <span className="graph-author">{commit.author}</span>
-              <span className="graph-date">{commit.date.slice(0, 10)}</span>
-            </button>
+              <span className="graph-author"><Avatar name={commit.author} email={commit.email} size={20} /><span>{commit.author}</span></span>
+              <span className="graph-date" title={commit.date}>{relativeDate(commit.date)}</span>
+            </div>
           })}
         </div>
       </div>

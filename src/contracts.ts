@@ -23,7 +23,12 @@ export type Repository = {
 export type Recent = Pick<Repository, 'path' | 'name' | 'kind'>
 
 export type Ref = { name: string; short: string; oid: string; upstream: string | null; type: 'local' | 'remote' | 'tag' }
-export type Commit = { oid: string; parents: string[]; author: string; date: string; subject: string }
+export type Commit = { oid: string; parents: string[]; author: string; email?: string; date: string; subject: string }
+export type BlameLine = { line: number; oid: string; author: string; date: string; summary: string; content: string }
+export type RangeCommit = { oid: string; subject: string; message: string; merge: boolean }
+export type SearchMode = 'message' | 'author' | 'hash' | 'content'
+export type RebaseStep = { oid: string; action: 'pick' | 'reword' | 'squash' | 'fixup' | 'drop'; message?: string }
+export type UndoState = { undo: string | null; redo: string | null }
 export type Stash = { key: string; oid: string; subject: string }
 export type Worktree = { path: string; branch: string | null; head: string | null; locked: boolean; bare: boolean }
 export type Operation = 'merge' | 'rebase' | 'cherry-pick' | 'revert'
@@ -32,6 +37,7 @@ export type HistoryPage = { commits: Commit[]; more: boolean }
 export type DiffQuery =
   | { source: 'index' | 'worktree'; path: string }
   | { source: 'commit'; oid: string }
+  | { source: 'fileCommit'; oid: string; path: string }
   | { source: 'review'; remote: string; oid: string; base: string; baseOid: string | null }
   | { source: 'conflict'; path: string; side: 'base' | 'ours' | 'theirs' | 'working' }
 export type Action =
@@ -44,20 +50,21 @@ export type Action =
   | { type: 'stashSave'; message: string }
   | { type: 'discard'; path: string }
   | { type: 'hunk'; path: string; mode: 'stage' | 'unstage' | 'discard'; index: number; hunk: string; lines?: number[] }
-  | { type: 'stageAll' | 'unstageAll' }
+  | { type: 'stageAll' | 'unstageAll' | 'optimize' }
   | { type: 'deleteBranch'; branch: string; force?: boolean }
   | { type: 'track'; remoteBranch: string }
   | { type: 'tag'; name: string; oid: string }
   | { type: 'deleteTag'; name: string }
   | { type: 'reset'; oid: string; mode: 'soft' | 'mixed' | 'hard' }
   | { type: 'revert'; oid: string }
+  | { type: 'interactiveRebase'; base: string; steps: RebaseStep[] }
   | { type: 'fetch' | 'pull' | 'push'; remote: string }
   | { type: 'cherryPick'; oid: string }
   | { type: 'operation'; operation: Operation; step: 'continue' | 'skip' | 'abort' }
   | { type: 'stashApply' | 'stashPop' | 'stashDrop'; oid: string }
   | { type: 'worktreeAdd'; branch: string }
   | { type: 'worktreeOpen' | 'worktreeRemove'; path: string }
-export type RemoteProgress = { action: 'fetch' | 'pull' | 'push'; line: string }
+export type RemoteProgress = { action: 'fetch' | 'pull' | 'push' | 'clone'; line: string }
 export type ActionResult ={ repository: Repository; message?: string }
 export type Provider = 'github' | 'gitlab'
 export type ReviewRemote = { remote: string; provider: Provider; project: string; connected: boolean }
@@ -87,4 +94,13 @@ export interface MarcoApi {
   onProgress(listener: (progress: RemoteProgress | null) => void): () => void
   cancel(): Promise<boolean>
   trust(directory: string): Promise<Result<Repository>>
+  clone(url: string, folder: string): Promise<Result<Repository> | null>
+  init(): Promise<Result<Repository> | null>
+  files(repo: string): Promise<Result<string[]>>
+  fileLog(repo: string, path: string): Promise<Result<Commit[]>>
+  blame(repo: string, path: string, revision: string | null): Promise<Result<BlameLine[]>>
+  search(repo: string, query: string, mode: SearchMode): Promise<Result<Commit[]>>
+  commitRange(repo: string, base: string): Promise<Result<RangeCommit[]>>
+  undoState(repo: string): Promise<UndoState>
+  undo(repo: string, direction: 'undo' | 'redo'): Promise<Result<ActionResult>>
 }

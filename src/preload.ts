@@ -34,5 +34,14 @@ const api: MarcoApi = {
   },
   cancel: () => ipcRenderer.invoke('marco:cancel'),
   trust: directory => ipcRenderer.invoke('marco:trust', directory),
+  clone: (url, folder) => ipcRenderer.invoke('marco:clone', url, folder),
+  init: () => ipcRenderer.invoke('marco:init'),
+  files: repo => ipcRenderer.invoke('marco:files', repo),
+  fileLog: (repo, path) => ipcRenderer.invoke('marco:file-log', repo, path),
+  blame: (repo, path, revision) => ipcRenderer.invoke('marco:blame', repo, path, revision),
+  search: (repo, query, mode) => ipcRenderer.invoke('marco:search', repo, query, mode),
+  commitRange: (repo, base) => ipcRenderer.invoke('marco:range', repo, base),
+  undoState: repo => ipcRenderer.invoke('marco:undo-state', repo),
+  undo: (repo, direction) => ipcRenderer.invoke('marco:undo', repo, direction),
 }
 contextBridge.exposeInMainWorld('marco', api)

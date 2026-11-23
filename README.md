@@ -1,24 +1,47 @@
 # GitTrama — Cliente Git visual para Windows
 
-GitTrama 0.5.1 é o novo nome do Marco. A janela mostra o grafo de commits, as referências e o painel de diff. A aba **Alterações** separa o index da pasta de trabalho.
+GitTrama 0.6.0 é um cliente Git visual com grafo de commits, abas de repositórios, tema claro e escuro, editor de conflitos de 3 vias, rebase interativo e desfazer/refazer.
 
 ## Abrir
 
-Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.5.1.zip) e abra **GitTrama.exe** na pasta extraída. O app usa a instalação local do Git para Windows e reaproveita os repositórios recentes da instalação anterior do Marco.
+Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.6.0.zip) e abra **GitTrama.exe** na pasta extraída. O app usa a instalação local do Git para Windows e reaproveita os repositórios recentes das versões anteriores (inclusive do Marco).
+
+## Interface
+
+- **Abas.** Cada repositório aberto fica numa aba, que lembra a própria visão. A barra lateral esquerda tem Abrir, Clonar, Criar e os recentes.
+- **Tema.** Claro, escuro ou do sistema (botão no rodapé da barra lateral ou pela paleta).
+- **Paleta de comandos (Ctrl+K).** Busca aproximada por todas as ações: abrir recentes, trocar de visão, fetch/pull/push, stash, branch, tema e outras.
+- **Atalhos.** Ctrl+K paleta · Ctrl+Z desfazer · Ctrl+Shift+Z ou Ctrl+Y refazer · F5 atualizar · Ctrl+F buscar commits · Ctrl+1…7 visões · Ctrl+O abrir · Ctrl+W fechar aba · Ctrl+Tab próxima aba · Ctrl+Enter commit · Esc fecha o painel.
 
 ## Operações
 
-- **Pastas de outro usuário do Windows.** Se o Git recusar a pasta (comum em discos externos ou após reinstalar o Windows), o app oferece Confiar nesta pasta e abrir. A liberação fica só no GitTrama, sem alterar a configuração global do Git.
+- **Clonar e criar.** Clone por https, ssh, `git@servidor:caminho` ou pasta local, com progresso e cancelamento. Criar inicia um repositório com a branch `main` numa pasta escolhida.
+- **Histórico.** Grafo com avatares, datas relativas, branches, tags e HEAD, carregado em páginas de 400 commits conforme a rolagem. A busca encontra commits por mensagem, autor, hash ou conteúdo alterado (`-S`).
+- **Arrastar para merge ou rebase.** Arraste uma branch local (no grafo ou na barra lateral) sobre um commit: o app oferece merge na branch atual ou rebase da branch atual.
+- **Ações no commit.** Cherry-pick, reverter, tag, reset (soft, mixed ou hard) e **rebase interativo** a partir do commit: reordenar, manter, editar mensagem, juntar (squash/fixup) e remover commits. Aceita histórico linear.
+- **Desfazer e refazer.** Commit, amend, stage, descarte (inclusive de arquivos novos), branches, tags, merge, rebase, rebase interativo, cherry-pick, revert, pull e reset. O app recusa desfazer se o repositório mudou por fora desde a ação.
+- **Alterações.** Listas separadas de conflitos, não incluídas e no stage, com caixa de commit fixa (Ctrl+Enter) e opção de corrigir o último commit. No diff de um arquivo dá para incluir, retirar ou descartar por trecho ou por linhas escolhidas.
+- **Diff.** Modo unificado ou lado a lado, cores de sintaxe (JS/TS, Python, C/C++, C#, Java, Go, Rust, shell, PowerShell, CSS, JSON, INI, SQL, HTML/XML), destaque das palavras alteradas e painel expansível.
+- **Editor de conflitos de 3 vias.** Cada bloco mostra a versão atual, a base (quando o Git a registra) e a outra versão, com escolha por bloco (atual, outra, as duas em qualquer ordem, base ou texto livre), prévia do resultado e edição do arquivo inteiro.
+- **Arquivos.** Lista dos arquivos rastreados com histórico do arquivo (acompanha renomeações) e blame com autor, data e atalho para o commit.
+- **Remotos.** Fetch, pull em fast-forward e push com progresso e cancelamento que encerra o Git e os processos filhos.
+- **Stash e worktrees.** Guardar, aplicar, recuperar e remover stash; listar, criar, abrir e remover worktrees.
+- **Revisões.** Pull requests do GitHub.com e merge requests do GitLab.com: listar, criar e abrir, com token protegido pelo sistema operacional.
+- **Pastas de outro usuário do Windows.** Se o Git recusar a pasta, o app oferece Confiar nesta pasta e abrir, sem alterar a configuração global do Git.
+- **Repositórios grandes.** Quando o histórico demora, o app sugere **Otimizar**, que grava o commit-graph do Git. Também disponível na paleta.
 
-- **Histórico e branches.** Grafo paginado com relações entre pais e filhos, branches locais e remotas, tags, diff de commit, troca, criação e renomeação de branches.
-- **Alterações e commits.** Diff da pasta e do index, inclusão e retirada de arquivos do stage (um a um ou todos) e por trechos: no diff de um arquivo, cada trecho tem os botões Incluir trecho, Descartar trecho ou, no stage, Retirar trecho. Clicando nas linhas + ou − dá para escolher só algumas linhas do trecho, descarte de alterações com confirmação, commits com mensagem de várias linhas (Ctrl+Enter) e correção do último commit (amend).
-- **Ações no histórico.** O diff do commit mostra autor, data, mensagem completa e resumo de arquivos. A partir de um commit: cherry-pick, reverter, criar tag e reset soft, mixed ou hard.
-- **Branches e tags.** Excluir branch (com opção de forçar), criar branch local a partir de uma branch remota com upstream e excluir tags.
-- **Atualização automática.** A janela se atualiza quando arquivos, o index ou as refs mudam fora do app e quando volta ao foco.
-- **Remotos.** Fetch, pull em fast-forward e push da branch atual para o remoto confirmado na interface. Durante a operação, um painel mostra o progresso do Git e o botão Cancelar encerra o Git e os processos que ele abriu (ssh, https).
-- **Integração de commits.** Merge, rebase e cherry-pick, com retomada, cancelamento e resolução por arquivo. O editor interno aceita arquivos UTF-8 regulares.
-- **Stash e worktrees.** Guardar, aplicar, recuperar e remover stash, além de listar, criar, abrir e remover worktrees.
-- **Revisões.** Listagem paginada, criação e abertura de pull requests no GitHub.com e merge requests no GitLab.com. A comparação usa os commits disponíveis localmente. Para repositórios privados e criação de revisões, conecte um token pessoal compatível com o provedor e com o repositório. O app protege o token no sistema operacional.
+## Desempenho
+
+`node scripts/bench-history.ts [pasta] [commits]` cria um repositório sintético (padrão: 100 mil commits com merges) e mede as consultas. Resultado em Windows 11 com Git 2.x:
+
+| Consulta | Sem commit-graph | Com commit-graph |
+| --- | ---: | ---: |
+| Abrir o repositório | 362 ms | 248 ms |
+| Primeira página do histórico | 673 ms | 83 ms |
+| Página no fim (offset 99 900) | 675 ms | 150 ms |
+| Layout do grafo para 100 mil commits | 88 ms | 86 ms |
+| Busca por mensagem | 731 ms | 728 ms |
+| Histórico de um arquivo | 441 ms | 344 ms |
 
 ## Desenvolvimento
 
@@ -28,9 +51,15 @@ Se o Node não estiver no PATH, use o Node 24 portátil em `../GitKraken-Researc
 npm.cmd ci
 npm.cmd run check
 npm.cmd test
-node_modules\electron\dist\electron.exe test\desktop-smoke.cjs --repo=C:\caminho\repo-demo
 npm.cmd run build
 npm.cmd start
+```
+
+Smoke test da janela real (precisa de um repositório demo com dois commits na `main` e o arquivo não rastreado `pendente.txt`; `GITTRAMA_TEST_PICKS` responde aos seletores de pasta de Criar e Clonar):
+
+```powershell
+$env:GITTRAMA_USER_DATA = "C:\temp\gittrama-dados"; $env:GITTRAMA_TEST_PICKS = "C:\temp\novo;C:\temp\clones"
+node_modules\electron\dist\electron.exe test\desktop-smoke.cjs --repo=C:\temp\demo --shots=C:\temp\capturas
 ```
 
 O Git pode ser localizado pelo PATH ou por um caminho absoluto na variável `GITTRAMA_GIT`. Em Windows x64, `npm.cmd run package:win` gera o ZIP portátil após preparar o runtime local do Electron.

@@ -45,7 +45,7 @@ export async function locateGit(): Promise<string> {
   throw new GitError('Git não foi encontrado. Instale o Git ou informe o caminho absoluto em GITTRAMA_GIT.')
 }
 
-export function runGit(git: string, cwd: string, args: string[], acceptMissing = false, input?: string, timeout = 15000): Promise<string> {
+export function runGit(git: string, cwd: string, args: string[], acceptMissing = false, input?: string, timeout = 15000, extraEnv: Record<string, string> = {}): Promise<string> {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)),
   )
@@ -60,7 +60,7 @@ export function runGit(git: string, cwd: string, args: string[], acceptMissing =
       ...args,
     ], {
       cwd: path.dirname(git),
-      env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', LC_ALL: 'C' },
+      env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', LC_ALL: 'C', ...extraEnv },
       encoding: 'utf8',
       windowsHide: true,
       timeout,
@@ -78,7 +78,12 @@ export function runGit(git: string, cwd: string, args: string[], acceptMissing =
         return reject(new GitError('A pasta selecionada não pertence a um repositório Git.'))
       }
       if (/dubious ownership/i.test(stderr)) return reject(untrustedError(stderr))
-      const diagnostic = stderr.trim().split(/\r?\n/)
+      // merge, rebase e cherry-pick descrevem conflitos no stdout.
+      const conflicts = String(stdout).split(/\r?\n/).filter(line => line.startsWith('CONFLICT ')).length
+      if (conflicts) {
+        return reject(new GitError('Conflitos em ' + conflicts + (conflicts === 1 ? ' arquivo' : ' arquivos') + '. Resolva em Alterações e use Continuar, ou Abortar.'))
+      }
+      const diagnostic = (stderr.trim() || String(stdout).trim()).split(/\r?\n/)
       reject(new GitError(diagnostic.find(line => /^(fatal|error):/.test(line))
         || diagnostic[0] || 'Não foi possível consultar o Git.'))
     })

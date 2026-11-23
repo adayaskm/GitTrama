@@ -4,9 +4,11 @@ import path from 'node:path'
 import type { Action, Commit, DiffQuery, HistoryPage, Overview, Ref, Repository, Stash, Worktree } from './contracts.ts'
 import { GitError, inspectRepository, runGit, runGitStreaming, type RemoteContext } from './git.ts'
 import { selectLines, splitPatch } from './patch.ts'
+import { commitRange, parseLog, pathAtCommit } from './tools.ts'
+import { mkdir } from 'node:fs/promises'
 
 const fullOid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
-const pageSize = 120
+const pageSize = 400
 export const diffLimit = 240000
 
 function oid(value: unknown): string {
@@ -73,15 +75,10 @@ export async function readHistory(git: string, repo: Repository, offset: number,
   const hashes = [...new Set(tips.map(oid))]
   if (!hashes.length) return { commits: [], more: false }
   const value = await runGit(git, repo.path, [
-    'log', '--topo-order', '--no-show-signature', '-z', '--format=%H%x00%P%x00%an%x00%aI%x00%s',
+    'log', '--topo-order', '--no-show-signature', '-z', '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%s',
     '--skip=' + offset, '--max-count=' + (pageSize + 1), '--stdin', '--',
   ], false, hashes.join('\n') + '\n', 45000)
-  const parts = value.split('\0')
-  const commits: Commit[] = []
-  for (let index = 0; index + 4 < parts.length; index += 5) {
-    const [oid, parents, author, date, subject] = parts.slice(index, index + 5)
-    commits.push({ oid, parents: parents ? parents.split(' ') : [], author, date, subject })
-  }
+  const commits: Commit[] = parseLog(value)
   return { commits: commits.slice(0, pageSize), more: commits.length > pageSize }
 }
 
@@ -123,7 +120,13 @@ const diffArgs = ['--no-ext-diff', '--no-textconv', '--no-color', '--find-rename
 
 export async function readDiff(git: string, repo: Repository, query: DiffQuery): Promise<string> {
   let output: string
-  if (query.source === 'commit') {
+  if (query.source === 'fileCommit') {
+    const commit = oid(query.oid)
+    if (typeof query.path !== 'string' || !query.path || query.path.includes('\0') || path.isAbsolute(query.path)) throw new GitError('Arquivo inválido.')
+    const name = await pathAtCommit(git, repo, query.path, commit)
+    output = await runGit(git, repo.path, ['show', '--format=Autor: %an <%ae>%nData:  %aI%n%n%B%n', '--first-parent', '--diff-merges=first-parent',
+      ...diffArgs, commit, '--', name], false, undefined, 30000)
+  } else if (query.source === 'commit') {
     const commit = oid(query.oid)
     output = await runGit(git, repo.path, ['show', '--format=Autor: %an <%ae>%nData:  %aI%n%n%B%n', '--stat', '--patch', '--first-parent', '--diff-merges=first-parent', ...diffArgs, commit, '--'])
   } else if (query.source === 'review') {
@@ -275,6 +278,44 @@ export async function executeAction(git: string, repo: Repository, action: Actio
       if (overview.operation) throw new GitError('Conclua ou aborte a operação em andamento antes do reset.')
       await run(['reset', '--' + action.mode, oid(action.oid), '--'], 120000); return
     case 'revert': await run(['revert', '--no-edit', oid(action.oid)], 120000); return
+    case 'interactiveRebase': {
+      const base = oid(action.base)
+      if (overview.operation) throw new GitError('Conclua ou aborte a operação em andamento primeiro.')
+      if (!repo.branch) throw new GitError('Selecione uma branch antes do rebase interativo.')
+      const range = await commitRange(git, repo, base)
+      if (!range.length) throw new GitError('Não há commits depois do commit escolhido.')
+      if (range.some(item => item.merge)) throw new GitError('O intervalo contém commits de merge; o rebase interativo do GitTrama aceita só histórico linear.')
+      const steps = action.steps
+      const kinds = ['pick', 'reword', 'squash', 'fixup', 'drop']
+      if (!Array.isArray(steps) || steps.length !== range.length
+        || new Set(steps.map(step => step?.oid)).size !== range.length
+        || !steps.every(step => step && range.some(item => item.oid === step.oid) && kinds.includes(step.action))) {
+        throw new GitError('A lista do rebase não corresponde aos commits atuais. Reabra o rebase interativo.')
+      }
+      const kept = steps.filter(step => step.action !== 'drop')
+      if (!kept.length) throw new GitError('Mantenha ao menos um commit; para remover tudo use reset.')
+      if (kept[0].action === 'squash' || kept[0].action === 'fixup') throw new GitError('O primeiro commit mantido não pode ser squash nem fixup.')
+      const folder = path.join(repo.gitDir, 'gittrama-rebase', randomUUID())
+      await mkdir(folder, { recursive: true })
+      const shell = (file: string) => "'" + file.replace(/\\/g, '/').replace(/'/g, "'\\''") + "'"
+      const todo: string[] = []
+      let count = 0
+      for (const step of steps) {
+        if (step.action === 'drop') { todo.push('drop ' + step.oid); continue }
+        todo.push((step.action === 'pick' || step.action === 'reword' ? 'pick ' : 'fixup ') + step.oid)
+        if (step.action === 'reword' || step.action === 'squash') {
+          const text = message(step.message)
+          const file = path.join(folder, 'mensagem-' + (++count) + '.txt')
+          await writeFile(file, text + '\n')
+          todo.push('exec git commit --amend --only --allow-empty --cleanup=whitespace -F ' + shell(file))
+        }
+      }
+      const todoFile = path.join(folder, 'todo.txt')
+      await writeFile(todoFile, todo.join('\n') + '\n')
+      await runGit(git, repo.path, ['rebase', '-i', '--no-autosquash', '--no-update-refs', base], false, undefined, 300000,
+        { GIT_SEQUENCE_EDITOR: 'cp ' + shell(todoFile) })
+      return
+    }
     case 'fetch':
     case 'pull':
     case 'push': {
@@ -295,6 +336,8 @@ export async function executeAction(git: string, repo: Repository, action: Actio
     case 'merge': await run(['merge', '--no-edit', local(action.branch).name], 120000); return
     case 'rebase': await run(['rebase', local(action.branch).name], 120000); return
     case 'cherryPick': await run(['cherry-pick', oid(action.oid)], 120000); return
+    // Grava o commit-graph do Git: acelera o histórico em repositórios grandes (8x em 100 mil commits).
+    case 'optimize': await run(['commit-graph', 'write', '--reachable', '--changed-paths'], 600000); return
     case 'operation': {
       if (overview.operation !== action.operation || !['continue', 'skip', 'abort'].includes(action.step)
         || (action.operation === 'merge' && action.step === 'skip')) throw new GitError('A operação solicitada não está em andamento.')

@@ -1,9 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Change, Commit, DiffQuery, MarcoApi, Overview, Recent, Ref, RemoteProgress, Repository, Result } from './contracts.ts'
-import { CommitGraph } from './graph.tsx'
+import type {
+  Action, Change, Commit, DiffQuery, MarcoApi, Overview, Recent, Ref, RemoteProgress, Repository, Result, SearchMode, UndoState,
+} from './contracts.ts'
+import { branchMime, CommitGraph } from './graph.tsx'
 import { Reviews } from './reviews.tsx'
-import { splitPatch } from './patch.ts'
+import { relativeDate } from './shared.ts'
+import { Avatar, Icon, Prompt, type PromptSpec } from './ui/common.tsx'
+import { DiffView, type DiffMode } from './ui/diff.tsx'
+import { FilesView } from './ui/files.tsx'
+import { MergeEditor } from './ui/merge.tsx'
+import { CloneDialog, CommandPalette, type Command } from './ui/palette.tsx'
+import { RebaseDialog } from './ui/rebase.tsx'
 import './renderer.css'
 
 declare global {
@@ -12,323 +20,319 @@ declare global {
 
 const kinds = { worktree: 'Repositório local', 'linked-worktree': 'Worktree vinculada', bare: 'Repositório bare' }
 const statusNames: Record<string, string> = {
-  '.': '—', M: 'Modificado', A: 'Adicionado', D: 'Excluído', R: 'Renomeado',
-  C: 'Copiado', T: 'Tipo alterado', U: 'Conflito', '?': 'Não rastreado',
+  '.': '', M: 'Modificado', A: 'Adicionado', D: 'Excluído', R: 'Renomeado',
+  C: 'Copiado', T: 'Tipo alterado', U: 'Conflito', '?': 'Novo',
 }
-const tabs = [
-  { key: 'all', label: 'Todos' },
-  { key: 'index', label: 'Em stage' },
-  { key: 'worktree', label: 'Na pasta' },
-  { key: 'conflict', label: 'Conflitos' },
+const views = [
+  { key: 'history', label: 'Histórico', icon: 'history' },
+  { key: 'changes', label: 'Alterações', icon: 'changes' },
+  { key: 'files', label: 'Arquivos', icon: 'file' },
+  { key: 'stash', label: 'Stash', icon: 'stash' },
+  { key: 'worktrees', label: 'Worktrees', icon: 'tree' },
+  { key: 'network', label: 'Remotos', icon: 'cloud' },
+  { key: 'reviews', label: 'Revisões', icon: 'review' },
 ] as const
-type Filter = typeof tabs[number]['key']
+type View = typeof views[number]['key']
+type Theme = 'system' | 'light' | 'dark'
+type Ask = (spec: PromptSpec) => void
+type Act = (action: Action) => Promise<boolean>
 
-function includes(change: Change, filter: Filter) {
-  if (filter === 'all') return true
-  if (filter === 'conflict') return change.kind === 'conflict'
-  return change.kind !== 'conflict' && change[filter] !== '.'
+// Sinais enviados pelos atalhos globais para a visão do repositório.
+const signal = (name: 'search' | 'commit') => window.dispatchEvent(new CustomEvent('gittrama', { detail: name }))
+function useSignal(name: string, handler: () => void) {
+  const latest = useRef(handler)
+  latest.current = handler
+  useEffect(() => {
+    const listener = (event: Event) => { if ((event as CustomEvent).detail === name) latest.current() }
+    window.addEventListener('gittrama', listener)
+    return () => window.removeEventListener('gittrama', listener)
+  }, [name])
 }
 
-function Status({ code }: { code: string }) {
-  const className = code === '.' ? 'muted-status' : code === 'D' || code === 'U'
-    ? 'status danger' : code === 'A' ? 'status good' : 'status'
-  return <span className={className}>{statusNames[code] ?? code}</span>
+function stored<T extends string>(key: string, fallback: T, allowed: readonly T[]): T {
+  const value = localStorage.getItem(key) as T | null
+  return value && allowed.includes(value) ? value : fallback
 }
 
-function ChangeList({ repo, busy, diff, act, ask, lastSubject }: {
-  repo: Repository; busy: boolean; diff: (query: DiffQuery) => void;
-  act: (action: Action) => void; ask: (prompt: PromptSpec) => void; lastSubject: string | null
+function StatusBadge({ code }: { code: string }) {
+  if (code === '.') return null
+  const tone = code === 'D' || code === 'U' ? 'danger' : code === 'A' || code === '?' ? 'good' : code === 'R' ? 'info' : 'warn'
+  return <span className={'file-status ' + tone} title={statusNames[code] ?? code}>{code === '?' ? 'N' : code}</span>
+}
+
+function FileRow({ change, side, selected, busy, open, act, ask, history }: {
+  change: Change; side: 'worktree' | 'index'; selected: boolean; busy: boolean; open: () => void; act: Act; ask: Ask; history: () => void
 }) {
-  const [filter, setFilter] = useState<Filter>('all')
-  const [query, setQuery] = useState('')
-  const counts = Object.fromEntries(tabs.map(tab => [tab.key, repo.changes.filter(change => includes(change, tab.key)).length]))
-  const search = query.trim().toLocaleLowerCase()
-  const matches = repo.changes.filter(change => includes(change, filter) &&
-    [change.path, change.originalPath].some(name => name?.toLocaleLowerCase().includes(search)))
-  const branch = repo.branch ?? (repo.head ? 'HEAD destacado' : '—')
-
-  return <>
-    <dl className="metadata">
-      <div><dt>Branch</dt><dd title={branch}><span className="branch-dot" />{branch}</dd></div>
-      <div><dt>HEAD</dt><dd className="mono" title={repo.head ?? undefined}>{repo.head?.slice(0, 12) ?? 'Sem commits'}</dd></div>
-      <div><dt>Upstream</dt><dd title={repo.upstream ?? undefined}>{repo.upstream ?? '—'}{repo.upstream && <small>↑ {repo.ahead} &nbsp; ↓ {repo.behind}</small>}</dd></div>
-    </dl>
-    <section className="changes" aria-labelledby="changes-title">
-      <div className="changes-heading">
-        <h2 id="changes-title">Alterações</h2>
-        {repo.kind !== 'bare' && <input type="search" aria-label="Filtrar arquivos" placeholder="Filtrar arquivos" value={query} onChange={event => setQuery(event.target.value)} />}
-      </div>
-      {repo.kind === 'bare'
-        ? <div className="no-changes">Este repositório bare não tem pasta de trabalho.</div>
-        : <>
-          <div className="filters" aria-label="Tipo de alteração">
-            {tabs.map(tab => <button key={tab.key} aria-pressed={filter === tab.key} onClick={() => setFilter(tab.key)}>
-              {tab.label} <span>{counts[tab.key]}</span>
-            </button>)}
-          </div>
-          {matches.length > 0 ? <div className="table-scroll"><table>
-            <thead><tr><th scope="col">Arquivo</th><th scope="col">Stage</th><th scope="col">Pasta de trabalho</th><th scope="col">Ações</th></tr></thead>
-            <tbody>{matches.map(change => {
-              const segments = change.path.split('/')
-              const name = segments.pop()
-              return <tr key={change.path}>
-                <td title={change.path}><button className="file-name plain" onClick={() => diff(change.kind === 'conflict'
-                  ? { source: 'conflict', path: change.path, side: 'ours' }
-                  : { source: change.worktree === '.' ? 'index' : 'worktree', path: change.path })}>{name}</button>
-                  <span className="file-directory">{change.originalPath ? 'de ' + change.originalPath : segments.join('/')}</span>
-                  {change.kind === 'conflict' && <span className="status danger">Conflito</span>}
-                </td>
-                <td><Status code={change.index} /></td><td><Status code={change.worktree} /></td>
-                <td className="file-actions">{change.kind === 'conflict'
-                  ? <button className="plain" disabled={busy} onClick={() => diff({ source: 'conflict', path: change.path, side: 'ours' })}>Resolver</button>
-                  : <>
-                    {change.worktree !== '.' && <button className="plain" disabled={busy} onClick={() => act({ type: 'stage', path: change.path })}>Incluir</button>}
-                    {change.index !== '.' && <button className="plain" disabled={busy} onClick={() => act({ type: 'unstage', path: change.path })}>Retirar</button>}
-                    {change.worktree !== '.' && !(change.index === 'A' && change.kind === 'tracked') && <button className="plain danger-text" disabled={busy} onClick={() => ask({
-                      title: change.kind === 'untracked' ? 'Excluir arquivo não rastreado' : 'Descartar alterações',
-                      description: change.path + (change.kind === 'untracked' ? ' será apagado do disco.' : ' voltará à versão do stage.') + ' Esta ação não pode ser desfeita.',
-                      build: () => ({ type: 'discard', path: change.path }),
-                    })}>Descartar</button>}
-                  </>}</td>
-              </tr>
-            })}</tbody>
-          </table></div> : <div className="no-changes">
-            {repo.changes.length ? 'Nenhum arquivo corresponde ao filtro.' : 'A pasta de trabalho está limpa.'}
-          </div>}
-          <div className="changes-heading commit-footer">
-            <div className="filter-row">
-              <button className="secondary" disabled={busy || !repo.changes.some(change => change.worktree !== '.' && change.kind !== 'conflict')}
-                onClick={() => act({ type: 'stageAll' })}>Incluir tudo</button>
-              <button className="secondary" disabled={busy || !repo.changes.some(change => change.index !== '.' && change.kind !== 'conflict')}
-                onClick={() => act({ type: 'unstageAll' })}>Retirar tudo</button>
-            </div>
-            <button className="primary" disabled={busy || !(repo.changes.some(change => change.index !== '.' && change.kind !== 'conflict') || repo.head)}
-              onClick={() => ask({
-                title: 'Criar commit', label: 'Mensagem do commit', multiline: true,
-                option: repo.head ? { label: 'Corrigir o último commit (amend)', initial: lastSubject ?? undefined } : undefined,
-                build: (message, amend) => amend || repo.changes.some(change => change.index !== '.' && change.kind !== 'conflict')
-                  ? { type: 'commit', message, amend } : null,
-              })}>Criar commit</button>
-          </div>
-        </>}
-    </section>
-  </>
+  const segments = change.path.split('/')
+  const name = segments.pop()
+  const conflict = change.kind === 'conflict'
+  return <div className={'file-row' + (selected ? ' selected' : '')}>
+    <button className="file-open plain" onClick={open} title={change.path}>
+      <StatusBadge code={conflict ? 'U' : side === 'index' ? change.index : change.worktree} />
+      <span className="file-label"><strong>{name}</strong><small>{change.originalPath ? 'de ' + change.originalPath : segments.join('/')}</small></span>
+    </button>
+    <span className="file-row-actions">
+      {conflict ? <button className="plain" disabled={busy} onClick={open}>Resolver</button> : side === 'worktree' ? <>
+        {change.kind === 'tracked' && <button className="plain icon-button" title="Histórico do arquivo" aria-label={'Histórico de ' + change.path} onClick={history}><Icon name="history" size={14} /></button>}
+        {!(change.index === 'A' && change.kind === 'tracked') && <button className="plain danger-text" disabled={busy} onClick={() => ask({
+          title: change.kind === 'untracked' ? 'Excluir arquivo novo' : 'Descartar alterações',
+          description: change.path + (change.kind === 'untracked' ? ' será apagado do disco.' : ' voltará à versão do stage.') + ' Ctrl+Z desfaz.',
+          build: () => ({ type: 'discard', path: change.path }),
+        })}>Descartar</button>}
+        <button className="plain accent-text" disabled={busy} onClick={() => void act({ type: 'stage', path: change.path })}>Incluir</button>
+      </> : <button className="plain" disabled={busy} onClick={() => void act({ type: 'unstage', path: change.path })}>Retirar</button>}
+    </span>
+  </div>
 }
 
-type PromptSpec = {
-  title: string; description?: string; label?: string; initial?: string; multiline?: boolean;
-  option?: { label: string; initial?: string };
-  build: (value: string, checked: boolean) => Action | null
-}
-
-function Prompt({ spec, close, act }: { spec: PromptSpec; close: () => void; act: (action: Action) => void }) {
-  const [value, setValue] = useState(spec.initial ?? '')
-  const [checked, setChecked] = useState(false)
-  const submit = () => {
-    const action = spec.build(value.trim(), checked)
-    if (!action) return
-    close()
-    act(action)
+function ChangesView({ repo, busy, act, ask, query, open, lastSubject, history }: {
+  repo: Repository; busy: boolean; act: Act; ask: Ask; query: DiffQuery | null; open: (query: DiffQuery) => void;
+  lastSubject: string | null; history: (path: string) => void
+}) {
+  const [filter, setFilter] = useState('')
+  const [message, setMessage] = useState(() => sessionStorage.getItem('gittrama.draft:' + repo.path) ?? '')
+  const [amend, setAmend] = useState(false)
+  const box = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => { sessionStorage.setItem('gittrama.draft:' + repo.path, message) }, [message, repo.path])
+  useSignal('commit', () => box.current?.focus())
+  if (repo.kind === 'bare') return <div className="no-changes">Este repositório bare não tem pasta de trabalho.</div>
+  const search = filter.trim().toLowerCase()
+  const match = (change: Change) => !search || [change.path, change.originalPath].some(name => name?.toLowerCase().includes(search))
+  const conflicts = repo.changes.filter(change => change.kind === 'conflict' && match(change))
+  const unstaged = repo.changes.filter(change => change.kind !== 'conflict' && change.worktree !== '.' && match(change))
+  const staged = repo.changes.filter(change => change.kind !== 'conflict' && change.index !== '.' && match(change))
+  const hasStaged = repo.changes.some(change => change.kind !== 'conflict' && change.index !== '.')
+  const isSelected = (change: Change, side: string) => !!query && 'path' in query && query.path === change.path &&
+    (query.source === side || (query.source === 'conflict' && change.kind === 'conflict'))
+  const openFile = (change: Change, side: 'worktree' | 'index') => open(change.kind === 'conflict'
+    ? { source: 'conflict', path: change.path, side: 'working' } : { source: side, path: change.path })
+  const canCommit = !busy && !!message.trim() && (hasStaged || (amend && !!repo.head))
+  const commit = async () => {
+    if (!canCommit) return
+    if (await act({ type: 'commit', message: message.trim(), amend })) { setMessage(''); setAmend(false) }
   }
-  return <div className="dialog-overlay" onKeyDown={event => { if (event.key === 'Escape') close() }}>
-    <form role="dialog" aria-modal="true" aria-label={spec.title} className="prompt" onSubmit={event => {
-      event.preventDefault()
-      submit()
-    }}>
-      <h2>{spec.title}</h2>
-      {spec.description && <p>{spec.description}</p>}
-      {spec.label && <label>{spec.label}{spec.multiline
-        ? <textarea autoFocus rows={6} value={value} onChange={event => setValue(event.target.value)} required
-          onKeyDown={event => { if (event.key === 'Enter' && event.ctrlKey && value.trim()) { event.preventDefault(); submit() } }} />
-        : <input autoFocus value={value} onChange={event => setValue(event.target.value)} required />}</label>}
-      {spec.option && <label className="check-option"><input type="checkbox" checked={checked} onChange={event => {
-        setChecked(event.target.checked)
-        if (event.target.checked && !value.trim() && spec.option?.initial) setValue(spec.option.initial)
-      }} />{spec.option.label}</label>}
-      {spec.multiline && <small className="hint">Ctrl+Enter confirma.</small>}
-      <div><button type="button" className="secondary" onClick={close}>Cancelar</button><button className="primary">Confirmar</button></div>
+  const section = (title: string, list: Change[], side: 'worktree' | 'index', extra?: React.ReactNode) => <section className="file-section">
+    <header><h3>{title} <span className="count">{list.length}</span></h3>{extra}</header>
+    {list.length ? list.map(change => <FileRow key={side + change.path} change={change} side={side} selected={isSelected(change, side)} busy={busy}
+      open={() => openFile(change, side)} act={act} ask={ask} history={() => history(change.path)} />)
+      : <p className="list-note">{search ? 'Nada corresponde ao filtro.' : side === 'index' ? 'Nada no stage.' : 'Nenhuma alteração.'}</p>}
+  </section>
+  return <div className="changes-view">
+    <div className="changes-toolbar">
+      <input type="search" aria-label="Filtrar arquivos" placeholder="Filtrar arquivos" value={filter} onChange={event => setFilter(event.target.value)} />
+      <span className="list-note">{repo.changes.length ? repo.changes.length + ' arquivo(s) alterado(s)' : 'Pasta de trabalho limpa'}</span>
+    </div>
+    <div className="changes-lists">
+      {conflicts.length > 0 && <section className="file-section conflict-section">
+        <header><h3>Conflitos <span className="count danger">{conflicts.length}</span></h3></header>
+        {conflicts.map(change => <FileRow key={'c' + change.path} change={change} side="worktree" selected={isSelected(change, 'conflict')} busy={busy}
+          open={() => openFile(change, 'worktree')} act={act} ask={ask} history={() => history(change.path)} />)}
+      </section>}
+      {section('Não incluídas', unstaged, 'worktree', <button className="plain accent-text" disabled={busy || !unstaged.length} onClick={() => void act({ type: 'stageAll' })}>Incluir tudo</button>)}
+      {section('No stage', staged, 'index', <button className="plain" disabled={busy || !staged.length} onClick={() => void act({ type: 'unstageAll' })}>Retirar tudo</button>)}
+    </div>
+    <form className="commit-box" onSubmit={event => { event.preventDefault(); void commit() }}>
+      <textarea ref={box} rows={4} aria-label="Mensagem do commit" placeholder={'Resumo do commit\n\nDescrição (opcional)'} value={message}
+        onChange={event => setMessage(event.target.value)}
+        onKeyDown={event => { if (event.key === 'Enter' && event.ctrlKey) { event.preventDefault(); void commit() } }} />
+      <div className="commit-row">
+        {repo.head && <label className="check-option"><input type="checkbox" checked={amend} onChange={event => {
+          setAmend(event.target.checked)
+          if (event.target.checked && !message.trim() && lastSubject) setMessage(lastSubject)
+        }} />Corrigir último commit</label>}
+        <span className="list-note">{message.split('\n')[0].length > 72 ? 'Resumo com mais de 72 caracteres' : ''}</span>
+        <button className="primary" disabled={!canCommit} title="Ctrl+Enter">
+          <Icon name="commit" size={15} />{amend ? 'Corrigir commit' : hasStaged ? 'Commit' : 'Inclua arquivos para commitar'}
+        </button>
+      </div>
     </form>
   </div>
 }
 
-function DiffPanel({ repo, query, choose, close, busy, ask, act }: {
-  repo: Repository; query: DiffQuery; choose: (query: DiffQuery) => void; close: () => void;
-  busy: boolean; ask: (spec: PromptSpec) => void; act: (action: Action) => void
+function RefSidebar({ refs, repo, busy, act, ask, show, overview, go }: {
+  refs: Ref[]; repo: Repository; busy: boolean; act: Act; ask: Ask; show: (oid: string) => void; overview: Overview | null; go: (view: View) => void
+}) {
+  const [filter, setFilter] = useState('')
+  const [target, setTarget] = useState('')
+  const [closed, setClosed] = useState<Record<string, boolean>>({})
+  const search = filter.trim().toLowerCase()
+  const visible = refs.filter(ref => !search || ref.short.toLowerCase().includes(search))
+  const chosen = refs.find(ref => ref.name === target)
+  const local = chosen?.type === 'local' ? chosen : null
+  const canChange = repo.kind !== 'bare' && !busy
+  const group = (key: string, title: string, items: Ref[], icon: string) => <section className="ref-group">
+    <button className="ref-group-title plain" aria-expanded={!closed[key]} onClick={() => setClosed(state => ({ ...state, [key]: !state[key] }))}>
+      <span className="chevron">{closed[key] ? '▸' : '▾'}</span><Icon name={icon} size={14} />{title}<span className="count">{items.length}</span>
+    </button>
+    {!closed[key] && items.map(ref => <button key={ref.name} className={'ref-item' + (ref.type === 'local' && ref.short === repo.branch ? ' current' : '')}
+      aria-pressed={target === ref.name} title={ref.name + (ref.type === 'local' ? '\nDuplo clique troca de branch; arraste para um commit para merge/rebase.' : '')}
+      draggable={ref.type === 'local'}
+      onDragStart={ref.type === 'local' ? event => { event.dataTransfer.setData(branchMime, ref.short); event.dataTransfer.effectAllowed = 'move' } : undefined}
+      onClick={() => { setTarget(ref.name); show(ref.oid) }}
+      onDoubleClick={() => { if (ref.type === 'local' && ref.short !== repo.branch && canChange) void act({ type: 'switch', branch: ref.short }) }}>
+      {ref.type === 'local' && ref.short === repo.branch && <span className="current-dot" aria-label="atual" />}
+      <span className="ref-name">{ref.short}</span>
+      {ref.type === 'local' && ref.short === repo.branch && repo.upstream && <small>↑{repo.ahead} ↓{repo.behind}</small>}
+    </button>)}
+  </section>
+  return <aside className="ref-sidebar" aria-label="Branches e tags">
+    <div className="ref-search">
+      <input type="search" aria-label="Filtrar branches e tags" placeholder="Filtrar" value={filter} onChange={event => setFilter(event.target.value)} />
+      <button className="plain icon-button" title="Nova branch" aria-label="Nova branch" disabled={!canChange}
+        onClick={() => ask({ title: 'Criar branch', description: 'A branch nasce no commit atual e passa a ser a branch ativa.', label: 'Nome da branch', build: branch => ({ type: 'create', branch }) })}><Icon name="plus" size={15} /></button>
+    </div>
+    <div className="ref-groups">
+      {group('local', 'Local', visible.filter(ref => ref.type === 'local'), 'branch')}
+      {group('remote', 'Remotos', visible.filter(ref => ref.type === 'remote'), 'cloud')}
+      {group('tag', 'Tags', visible.filter(ref => ref.type === 'tag'), 'commit')}
+      <button className="ref-group-title plain" onClick={() => go('stash')}><span className="chevron" /><Icon name="stash" size={14} />Stashes<span className="count">{overview?.stashes.length ?? 0}</span></button>
+      <button className="ref-group-title plain" onClick={() => go('worktrees')}><span className="chevron" /><Icon name="tree" size={14} />Worktrees<span className="count">{overview?.worktrees.length ?? 0}</span></button>
+    </div>
+    {chosen && <div className="ref-actions">
+      <strong title={chosen.name}>{chosen.short}</strong>
+      {local && <div className="ref-buttons">
+        <button className="plain" disabled={!canChange || local.short === repo.branch} onClick={() => void act({ type: 'switch', branch: local.short })}>Trocar</button>
+        <button className="plain" disabled={!canChange || local.short === repo.branch || !repo.head} onClick={() =>
+          ask({ title: 'Merge', description: 'Integrar ' + local.short + ' em ' + (repo.branch ?? 'HEAD') + '.', build: () => ({ type: 'merge', branch: local.short }) })}>Merge</button>
+        <button className="plain" disabled={!canChange || local.short === repo.branch || !repo.head} onClick={() =>
+          ask({ title: 'Rebase', description: 'Reaplicar os commits de ' + (repo.branch ?? 'HEAD') + ' sobre ' + local.short + '.', build: () => ({ type: 'rebase', branch: local.short }) })}>Rebase</button>
+        <button className="plain" disabled={!canChange} onClick={() =>
+          ask({ title: 'Renomear branch', label: 'Novo nome', initial: local.short, build: to => ({ type: 'rename', from: local.short, to }) })}>Renomear</button>
+        <button className="plain" disabled={busy || local.short === repo.branch} onClick={() => void act({ type: 'worktreeAdd', branch: local.short })}>Worktree</button>
+        <button className="plain danger-text" disabled={!canChange || local.short === repo.branch} onClick={() => ask({
+          title: 'Excluir branch', description: 'Excluir ' + local.short + '. Ctrl+Z recria a branch no mesmo commit.',
+          option: { label: 'Forçar exclusão mesmo sem merge' }, build: (_value, force) => ({ type: 'deleteBranch', branch: local.short, force }),
+        })}>Excluir</button>
+      </div>}
+      {chosen.type === 'remote' && !chosen.short.endsWith('/HEAD') && <div className="ref-buttons">
+        <button className="plain" disabled={!canChange} onClick={() => void act({ type: 'track', remoteBranch: chosen.short })}>Criar branch local</button></div>}
+      {chosen.type === 'tag' && <div className="ref-buttons"><button className="plain danger-text" disabled={busy} onClick={() => ask({
+        title: 'Excluir tag', description: 'Excluir a tag local ' + chosen.short + '.', build: () => ({ type: 'deleteTag', name: chosen.short }),
+      })}>Excluir tag</button></div>}
+    </div>}
+  </aside>
+}
+
+function DetailPanel({ repo, query, choose, commit, close, busy, act, ask, mode, setMode, wide, setWide, rebase }: {
+  repo: Repository; query: DiffQuery; choose: (query: DiffQuery) => void; commit: Commit | null; close: () => void; busy: boolean; act: Act; ask: Ask;
+  mode: DiffMode; setMode: (mode: DiffMode) => void; wide: boolean; setWide: (wide: boolean) => void; rebase: (oid: string) => void
 }) {
   const [content, setContent] = useState<string | null>(null)
-  const [draft, setDraft] = useState('')
   const [failure, setFailure] = useState('')
+  const conflict = query.source === 'conflict'
   useEffect(() => {
+    if (conflict) return
     let stale = false
     setContent(null)
     setFailure('')
     window.marco.diff(repo.path, query).then(result => {
       if (stale) return
-      if (result.ok) { setContent(result.value); setDraft(result.value) }
+      if (result.ok) setContent(result.value)
       else setFailure(result.message)
     }).catch(() => { if (!stale) setFailure('Não foi possível carregar a comparação.') })
     return () => { stale = true }
-  }, [repo, query])
-  const commitDiff = query.source === 'commit' || query.source === 'review'
-  const editing = query.source === 'conflict' && query.side === 'working'
-  const fileChange = query.source === 'index' || query.source === 'worktree'
-    ? repo.changes.find(change => change.path === query.path) : undefined
-  const hunked = fileChange?.kind === 'tracked' && content && !failure && !content.endsWith('[Prévia truncada]\n')
-    && (query.source === 'index' || query.source === 'worktree') ? splitPatch(content) : null
-  const colored = (line: string, index: number) => <span key={index} className={line.startsWith('+') ? 'diff-added'
-    : line.startsWith('-') ? 'diff-removed' : line.startsWith('@@') ? 'diff-hunk' : ''}>{line || ' '}</span>
-  const [picked, setPicked] = useState<Record<number, number[]>>({})
-  useEffect(() => setPicked({}), [content])
-  const toggle = (hunk: number, line: number) => setPicked(current => {
-    const list = current[hunk] ?? []
-    const next = list.includes(line) ? list.filter(item => item !== line) : [...list, line].sort((a, b) => a - b)
-    return { ...current, [hunk]: next }
-  })
-  const hunkAction = (mode: 'stage' | 'unstage' | 'discard', index: number, hunk: string) => {
-    const lines = picked[index]?.length ? picked[index] : undefined
-    act({ type: 'hunk', path: (query as { path: string }).path, mode, index, hunk, lines })
-  }
-  return <aside className="diff-pane" aria-label="Inspeção de alterações">
-    <div className="changes-heading"><h2>{query.source === 'review' ? 'Diff da revisão' : query.source === 'commit' ? 'Diff do commit' : 'Comparação'}</h2>
-      <button className="plain" aria-label="Fechar comparação" onClick={close}>×</button></div>
-    <div className="diff-title" title={commitDiff ? query.oid : query.path}>{commitDiff ? query.oid.slice(0, 12) : query.path}</div>
-    {query.source === 'conflict' && <div className="filter-row">
-      {(['base', 'ours', 'theirs', 'working'] as const).map(side =>
-        <button className="plain" key={side} aria-pressed={query.side === side} onClick={() => choose({ ...query, side })}>{{ base: 'Base', ours: 'Versão atual', theirs: 'Outra versão', working: 'Editar' }[side]}</button>)}
+  }, [repo, query, conflict])
+  const confirm = (title: string, description: string, run: () => void) => ask({ title, description, run })
+  const fileChange = 'path' in query && (query.source === 'index' || query.source === 'worktree') ? repo.changes.find(change => change.path === query.path) : undefined
+  const hunkable = fileChange?.kind === 'tracked' && (query.source === 'index' || query.source === 'worktree')
+  const commitOid = query.source === 'commit' ? query.oid : null
+  const title = conflict ? 'Resolver conflito' : query.source === 'commit' ? 'Commit' : query.source === 'review' ? 'Revisão' : query.source === 'index' ? 'No stage' : 'Na pasta de trabalho'
+  return <aside className={'detail-panel' + (wide ? ' wide' : '')} aria-label="Detalhes">
+    <div className="panel-header">
+      <h2>{title}</h2>
+      {'path' in query && <span className="panel-path mono" title={query.path}>{query.path}</span>}
+      <span className="spacer" />
+      {!conflict && <div className="segmented" role="group" aria-label="Modo do diff">
+        <button aria-pressed={mode === 'unified'} onClick={() => setMode('unified')}>Unificado</button>
+        <button aria-pressed={mode === 'split'} onClick={() => setMode('split')}>Lado a lado</button>
+      </div>}
+      <button className="plain icon-button" title={wide ? 'Reduzir' : 'Expandir'} aria-label={wide ? 'Reduzir painel' : 'Expandir painel'} onClick={() => setWide(!wide)}><Icon name="expand" size={15} /></button>
+      <button className="plain icon-button" aria-label="Fechar painel" title="Fechar (Esc)" onClick={close}><Icon name="close" size={15} /></button>
+    </div>
+    {(query.source === 'index' || query.source === 'worktree') && fileChange && fileChange.index !== '.' && fileChange.worktree !== '.' && <div className="segmented panel-switch" role="group" aria-label="Versão comparada">
+      <button aria-pressed={query.source === 'worktree'} onClick={() => choose({ source: 'worktree', path: fileChange.path })}>Na pasta</button>
+      <button aria-pressed={query.source === 'index'} onClick={() => choose({ source: 'index', path: fileChange.path })}>No stage</button>
     </div>}
-    {query.source === 'index' || query.source === 'worktree' ? <div className="filter-row">
-      <button className="plain" aria-pressed={query.source === 'index'} onClick={() => choose({ source: 'index', path: query.path })}>Stage</button>
-      <button className="plain" aria-pressed={query.source === 'worktree'} onClick={() => choose({ source: 'worktree', path: query.path })}>Pasta de trabalho</button>
-    </div> : null}
-    {editing && !failure && content !== null ? <>
-      <textarea className="conflict-editor" aria-label="Editar conteúdo do conflito" value={draft} onChange={event => setDraft(event.target.value)} />
-      <div className="filter-row"><button className="primary" disabled={busy} onClick={() => ask({
-        title: 'Salvar e marcar como resolvido', description: query.path,
-        build: () => ({ type: 'editConflict', path: query.path, expected: content, content: draft }),
-      })}>Salvar resolução</button></div>
-    </> : hunked ? <div className="hunk-list" aria-live="polite">
-      <pre className="hunk-header">{hunked.header.replace(/\n$/, '').split('\n').map((line, index) => <span key={index}>{line}</span>)}</pre>
-      <p className="hunk-tip">Clique nas linhas + ou − para escolher só algumas.</p>
-      {hunked.hunks.map((hunk, index) => {
-        const count = picked[index]?.length ?? 0
-        const unit = count ? (count === 1 ? '1 linha' : count + ' linhas') : 'trecho'
-        const lines = picked[index]
-        return <section className="hunk" key={index + ':' + hunk.slice(0, 80)} aria-label={'Trecho ' + (index + 1)}>
-          <div className="hunk-bar">
-            <span className="directory">Trecho {index + 1} de {hunked.hunks.length}</span>
-            {count > 0 && <button className="plain" onClick={() => setPicked(current => ({ ...current, [index]: [] }))}>Limpar seleção</button>}
-            {query.source === 'worktree'
-              ? <>
-                <button className="plain" disabled={busy} onClick={() => hunkAction('stage', index, hunk)}>Incluir {unit}</button>
-                <button className="plain danger-text" disabled={busy} onClick={() => ask({
-                  title: 'Descartar ' + unit, description: (count ? 'As linhas escolhidas do trecho ' : 'O trecho ') + (index + 1) + ' de ' + query.path + ' voltarão à versão do stage. Esta ação não pode ser desfeita.',
-                  build: () => ({ type: 'hunk', path: query.path, mode: 'discard', index, hunk, lines: lines?.length ? lines : undefined }),
-                })}>Descartar {unit}</button>
-              </>
-              : <button className="plain" disabled={busy} onClick={() => hunkAction('unstage', index, hunk)}>Retirar {unit}</button>}
-          </div>
-          <pre>{hunk.replace(/\n$/, '').split('\n').map((line, lineIndex) => line.startsWith('+') || line.startsWith('-')
-            ? <span key={lineIndex} role="checkbox" tabIndex={0} aria-checked={!!lines?.includes(lineIndex)}
-              className={(line.startsWith('+') ? 'diff-added' : 'diff-removed') + ' pickable' + (lines?.includes(lineIndex) ? ' picked' : '')}
-              onClick={() => toggle(index, lineIndex)}
-              onKeyDown={event => { if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); toggle(index, lineIndex) } }}>{line}</span>
-            : colored(line, lineIndex))}</pre>
-        </section>
-      })}
-    </div> : <pre aria-live="polite">{failure || (content === null ? 'Carregando…' : !content ? 'Nenhuma diferença neste contexto.' : ((all: string[], patchStart: number) => all.map((line, index) =>
-      <span key={index} className={query.source === 'conflict' || patchStart < 0 || index < patchStart ? '' : line.startsWith('+') ? 'diff-added' : line.startsWith('-') ? 'diff-removed' : line.startsWith('@@') ? 'diff-hunk' : ''}>{line || '\u00a0'}</span>))(
-      content.split('\n').slice(0, 10000),
-      query.source === 'commit' ? content.split('\n').slice(0, 10000).findIndex(line => line.startsWith('diff --git ')) : 0))}</pre>}
-    {query.source === 'conflict' && !editing && <div className="filter-row">
-      {(['ours', 'theirs', 'edited'] as const).map(side => <button key={side} className="secondary" disabled={busy} onClick={() =>
-        ask({ title: { ours: 'Usar versão atual', theirs: 'Usar outra versão', edited: 'Marcar edição local como resolvida' }[side], description: query.path, build: () => ({ type: 'resolve', path: query.path, side }) })}>
-        {{ ours: 'Usar atual', theirs: 'Usar outra', edited: 'Marcar resolvido' }[side]}
-      </button>)}
+    {commitOid && <div className="commit-card">
+      {commit && <div className="commit-who"><Avatar name={commit.author} email={commit.email} size={34} />
+        <div><strong>{commit.author}</strong><small>{relativeDate(commit.date)} · <span className="mono" title={commit.oid}>{commit.oid.slice(0, 10)}</span>
+          {commit.parents.length > 1 && ' · merge'}</small></div></div>}
+      <div className="commit-buttons">
+        <button className="plain" disabled={busy || repo.kind === 'bare'} onClick={() => ask({ title: 'Cherry-pick', description: 'Aplicar ' + commitOid.slice(0, 10) + ' na branch atual.', build: () => ({ type: 'cherryPick', oid: commitOid }) })}>Cherry-pick</button>
+        <button className="plain" disabled={busy || repo.kind === 'bare'} onClick={() => ask({ title: 'Reverter commit', description: 'Criar um novo commit que desfaz ' + commitOid.slice(0, 10) + '.', build: () => ({ type: 'revert', oid: commitOid }) })}>Reverter</button>
+        <button className="plain" disabled={busy} onClick={() => ask({ title: 'Criar tag', label: 'Nome da tag', description: 'Tag no commit ' + commitOid.slice(0, 12), build: name => ({ type: 'tag', name, oid: commitOid }) })}>Tag</button>
+        <button className="plain" disabled={busy || repo.kind === 'bare' || !repo.branch || commitOid === repo.head} onClick={() => rebase(commitOid)}>Rebase interativo daqui</button>
+        <button className="plain" disabled={busy || repo.kind === 'bare' || !repo.branch} onClick={() => ask({
+          title: 'Reset de ' + (repo.branch ?? ''), description: 'Mover ' + repo.branch + ' para ' + commitOid.slice(0, 10) + '. Escolha o que acontece com o stage e os arquivos.',
+          choices: [
+            { label: 'Soft (mantém tudo)', action: { type: 'reset', oid: commitOid, mode: 'soft' } },
+            { label: 'Mixed (limpa o stage)', action: { type: 'reset', oid: commitOid, mode: 'mixed' } },
+            { label: 'Hard (apaga alterações)', action: { type: 'reset', oid: commitOid, mode: 'hard' }, danger: true },
+          ],
+        })}>Reset…</button>
+      </div>
     </div>}
+    <div className="panel-body">
+      {conflict ? <MergeEditor repo={repo} path={query.path} busy={busy} act={action => void act(action)} ask={confirm} />
+        : failure ? <div className="alert" role="alert">{failure}</div>
+        : content === null ? <div className="diff-empty">Carregando…</div>
+        : <DiffView text={content} mode={mode} ask={confirm}
+          actions={hunkable ? { source: query.source as 'worktree' | 'index', busy, run: (hunkMode, index, hunk, lines) =>
+            void act({ type: 'hunk', path: (query as { path: string }).path, mode: hunkMode, index, hunk, lines }) } : undefined} />}
+    </div>
   </aside>
 }
 
-function BranchControls({ refs, repo, busy, act, ask, preview }: {
-  refs: Ref[]; repo: Repository; busy: boolean; act: (action: Action) => void; ask: (prompt: PromptSpec) => void;
-  preview: (oid: string) => void
+function RepositoryView({ repo, busy, act, ask, revision, view, setView, undo, runUndo, refresh }: {
+  repo: Repository; busy: boolean; act: Act; ask: Ask; revision: number; view: View; setView: (view: View) => void;
+  undo: UndoState; runUndo: (direction: 'undo' | 'redo') => void; refresh: () => void
 }) {
-  const [filter, setFilter] = useState('')
-  const [target, setTarget] = useState('')
-  const visible = refs.filter(ref => ref.short.toLowerCase().includes(filter.trim().toLowerCase()))
-  const chosen = refs.find(ref => ref.name === target)
-  const local = chosen?.type === 'local' ? chosen : null
-  const canChange = repo.kind !== 'bare' && !busy
-  return <section className="changes side-card" aria-label="Branches e tags">
-    <div className="changes-heading"><h2>Branches e tags</h2><button className="plain" disabled={!canChange}
-      onClick={() => ask({ title: 'Criar branch', label: 'Nome da branch', build: branch => ({ type: 'create', branch }) })}>+ Branch</button></div>
-    <input type="search" aria-label="Filtrar branches e tags" placeholder="Filtrar referências" value={filter} onChange={event => setFilter(event.target.value)} />
-    <div className="ref-list">
-      {visible.map(ref => <button key={ref.name} className="ref-option" aria-pressed={target === ref.name}
-        title={ref.name} onClick={() => setTarget(ref.name)}>
-        <span>{ref.type === 'local' ? 'Branch' : ref.type === 'remote' ? 'Remoto' : 'Tag'}</span>
-        <strong>{ref.short}</strong>
-        {ref.type === 'local' && ref.short === repo.branch && <small>Atual</small>}
-      </button>)}
-      {!visible.length && <p>Nenhuma referência encontrada.</p>}
-    </div>
-    {chosen && <div className="filter-row branch-actions">
-      <button className="plain" onClick={() => preview(chosen.oid)}>Ver diff</button>
-      {local && <>
-        <button className="plain" disabled={!canChange || local.short === repo.branch} onClick={() => act({ type: 'switch', branch: local.short })}>Trocar</button>
-        <button className="plain" disabled={!canChange} onClick={() =>
-          ask({ title: 'Renomear branch', label: 'Novo nome', initial: local.short, build: to => ({ type: 'rename', from: local.short, to }) })}>Renomear</button>
-        <button className="plain" disabled={!canChange || local.short === repo.branch || !repo.head} onClick={() =>
-          ask({ title: 'Integrar branch (merge)', description: 'Integrar ' + local.short + ' na branch atual.', build: () => ({ type: 'merge', branch: local.short }) })}>Merge</button>
-        <button className="plain" disabled={!canChange || local.short === repo.branch || !repo.head} onClick={() =>
-          ask({ title: 'Reaplicar commits (rebase)', description: 'Reaplicar os commits da branch atual sobre ' + local.short + '.', build: () => ({ type: 'rebase', branch: local.short }) })}>Rebase</button>
-        <button className="plain" disabled={busy || local.short === repo.branch} onClick={() =>
-          act({ type: 'worktreeAdd', branch: local.short })}>Nova worktree</button>
-        <button className="plain danger-text" disabled={!canChange || local.short === repo.branch} onClick={() => ask({
-          title: 'Excluir branch', description: 'Excluir a branch ' + local.short + '. Commits que não estão em outra branch ficam inacessíveis se a exclusão for forçada.',
-          option: { label: 'Forçar exclusão mesmo sem merge' },
-          build: (_value, force) => ({ type: 'deleteBranch', branch: local.short, force }),
-        })}>Excluir</button>
-      </>}
-      {chosen.type === 'remote' && !chosen.short.endsWith('/HEAD') && <button className="plain" disabled={!canChange}
-        onClick={() => act({ type: 'track', remoteBranch: chosen.short })}>Criar branch local</button>}
-      {chosen.type === 'tag' && <button className="plain danger-text" disabled={busy} onClick={() => ask({
-        title: 'Excluir tag', description: 'Excluir a tag local ' + chosen.short + '.', build: () => ({ type: 'deleteTag', name: chosen.short }),
-      })}>Excluir tag</button>}
-    </div>}
-  </section>
-}
-
-type View = 'history' | 'changes' | 'worktrees' | 'stash' | 'network' | 'reviews'
-
-function RepositoryView({ repo, busy, refresh, act, ask, revision }: {
-  repo: Repository; busy: boolean; refresh: () => void; act: (action: Action) => void; ask: (spec: PromptSpec) => void; revision: number
-}) {
-  const [view, setView] = useState<View>('history')
   const [overview, setOverview] = useState<Overview | null>(null)
   const [commits, setCommits] = useState<Commit[]>([])
   const [tips, setTips] = useState<string[]>([])
   const [query, setQuery] = useState<DiffQuery | null>(null)
-  const [selected, setSelected] = useState<Commit | null>(null)
   const [more, setMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [historyError, setHistoryError] = useState('')
+  const [mode, setModeState] = useState<DiffMode>(() => stored('gittrama.diffMode', 'unified', ['unified', 'split'] as const))
+  const [wide, setWide] = useState(false)
+  const [rebaseBase, setRebaseBase] = useState<string | null>(null)
+  const [searchText, setSearchText] = useState('')
+  const [searchMode, setSearchMode] = useState<SearchMode>('message')
+  const [results, setResults] = useState<Commit[] | null>(null)
+  const [searching, setSearching] = useState(false)
+  const [fileTarget, setFileTarget] = useState<string | null>(null)
+  const [slow, setSlow] = useState(false)
+  const searchBox = useRef<HTMLInputElement>(null)
+  const setMode = (value: DiffMode) => { setModeState(value); localStorage.setItem('gittrama.diffMode', value) }
   useEffect(() => {
     let stale = false
     setLoading(true)
     setHistoryError('')
+    const started = performance.now()
     Promise.all([window.marco.overview(repo.path), window.marco.history(repo.path, 0)]).then(([existing, first]) => {
       if (stale) return
       if (existing.ok) setOverview(existing.value)
       else setHistoryError(existing.message)
-      if (first.ok) {
-        setCommits(first.value.commits)
-        setTips(first.value.tips)
-        setMore(first.value.more)
-      } else setHistoryError(first.message)
+      if (first.ok) { setCommits(first.value.commits); setTips(first.value.tips); setMore(first.value.more); setSlow(performance.now() - started > 600 && first.value.more) }
+      else setHistoryError(first.message)
     }).catch(() => { if (!stale) setHistoryError('Não foi possível consultar o repositório.') })
       .finally(() => { if (!stale) setLoading(false) })
     return () => { stale = true }
   }, [repo.path, repo.head, repo.branch, revision])
+  useEffect(() => {
+    // Fecha o painel se o arquivo aberto saiu da lista de alterações.
+    if (query && (query.source === 'index' || query.source === 'worktree' || query.source === 'conflict') &&
+      !repo.changes.some(change => change.path === query.path)) setQuery(null)
+  }, [repo.changes, query])
+  useSignal('search', () => { setView('history'); requestAnimationFrame(() => searchBox.current?.focus()) })
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !document.querySelector('.dialog-overlay') && query) { setQuery(null); setWide(false) }
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [query])
   async function moreCommits() {
     if (loading) return
     setLoading(true)
@@ -340,137 +344,218 @@ function RepositoryView({ repo, busy, refresh, act, ask, revision }: {
     } catch { setHistoryError('Não foi possível ler mais commits.') }
     finally { setLoading(false) }
   }
-  const preview = (oid: string) => { setView('history'); setQuery({ source: 'commit', oid }) }
-  const dismiss = () => { setQuery(null); setSelected(null) }
-  const switchView = (next: View) => { setView(next); if (view !== next) dismiss() }
+  async function search(event?: React.FormEvent) {
+    event?.preventDefault()
+    if (!searchText.trim()) { setResults(null); return }
+    setSearching(true)
+    try {
+      const result = await window.marco.search(repo.path, searchText, searchMode)
+      if (result.ok) { setResults(result.value); setHistoryError('') }
+      else setHistoryError(result.message)
+    } catch { setHistoryError('A busca falhou.') }
+    finally { setSearching(false) }
+  }
+  const refs = overview?.refs ?? []
+  const shown = results ?? commits
+  const selectedOid = query?.source === 'commit' ? query.oid : null
+  const selectedCommit = selectedOid ? shown.find(commit => commit.oid === selectedOid) ?? commits.find(commit => commit.oid === selectedOid) ?? null : null
+  const showCommit = (oid: string) => { if (view !== 'history') setView('history'); setQuery({ source: 'commit', oid }) }
+  const drop = (branch: string, target: Commit) => {
+    const current = repo.branch
+    if (!current || repo.kind === 'bare') { ask({ title: 'Arrastar branch', description: 'Troque para uma branch antes de fazer merge ou rebase.', info: true }); return }
+    // Arrastar a branch atual sobre outra, ou outra branch sobre qualquer commit: a operação sempre altera a branch atual.
+    const there = refs.filter(ref => ref.type === 'local' && ref.oid === target.oid).map(ref => ref.short)
+    const other = branch !== current ? branch : there.find(name => name !== current)
+    if (!other) { ask({ title: 'Arrastar branch', description: 'Solte ' + branch + ' sobre um commit que tenha outra branch local.', info: true }); return }
+    ask({
+      title: other + ' → ' + current,
+      description: 'O GitTrama altera sempre a branch atual (' + current + '). Ctrl+Z desfaz o resultado.',
+      choices: [
+        { label: 'Merge ' + other + ' em ' + current, action: { type: 'merge', branch: other } },
+        { label: 'Rebase ' + current + ' sobre ' + other, action: { type: 'rebase', branch: other } },
+      ],
+    })
+  }
+  const remote = repo.upstream?.split('/')[0] ?? overview?.remotes[0] ?? null
   const operation = overview?.operation
+  const changeCount = repo.changes.length
+  const detail = query && view !== 'files' && view !== 'reviews' ? query : view === 'reviews' && query ? query : null
   return <>
-    <section className="repo-header" aria-label="Repositório ativo">
-      <div className="repo-title"><span className="eyebrow">{kinds[repo.kind]}</span><h1>{repo.name}</h1>
-        <p title={repo.path} className="directory">{repo.path}</p></div>
-      <button className="secondary" onClick={refresh} disabled={busy || loading}>↻ Atualizar</button>
+    <section className="repo-toolbar" aria-label="Ações do repositório">
+      <div className="toolbar-group">
+        <button className="tool" disabled={busy || !undo.undo} title={undo.undo ? 'Desfazer: ' + undo.undo + ' (Ctrl+Z)' : 'Nada para desfazer'} onClick={() => runUndo('undo')}><Icon name="undo" /><span>Desfazer</span></button>
+        <button className="tool" disabled={busy || !undo.redo} title={undo.redo ? 'Refazer: ' + undo.redo + ' (Ctrl+Shift+Z)' : 'Nada para refazer'} onClick={() => runUndo('redo')}><Icon name="redo" /><span>Refazer</span></button>
+      </div>
+      <div className="toolbar-group">
+        <button className="tool" disabled={busy || !remote} title={remote ? 'Fetch de ' + remote : 'Sem remoto'} onClick={() => remote && void act({ type: 'fetch', remote })}><Icon name="fetch" /><span>Fetch</span></button>
+        <button className="tool" disabled={busy || !remote || !repo.branch || repo.kind === 'bare'} onClick={() => remote && void act({ type: 'pull', remote })}>
+          <Icon name="pull" /><span>Pull</span>{repo.behind > 0 && <b className="tool-badge">{repo.behind}</b>}</button>
+        <button className="tool" disabled={busy || !remote || !repo.branch || repo.kind === 'bare'} onClick={() => remote && ask({
+          title: 'Publicar commits (push)', description: 'Enviar a branch ' + repo.branch + ' para ' + remote + '.', build: () => ({ type: 'push', remote }),
+        })}><Icon name="push" /><span>Push</span>{repo.ahead > 0 && <b className="tool-badge">{repo.ahead}</b>}</button>
+      </div>
+      <div className="toolbar-group">
+        <button className="tool" disabled={busy || repo.kind === 'bare'} onClick={() => ask({ title: 'Criar branch', label: 'Nome da branch', build: branch => ({ type: 'create', branch }) })}><Icon name="branch" /><span>Branch</span></button>
+        <button className="tool" disabled={busy || !changeCount || repo.kind === 'bare'} onClick={() => ask({ title: 'Guardar alterações no stash', label: 'Descrição', build: message => ({ type: 'stashSave', message }) })}><Icon name="stash" /><span>Stash</span></button>
+        <button className="tool" disabled={busy || !overview?.stashes.length} onClick={() => overview?.stashes[0] && ask({ title: 'Aplicar e remover o último stash', description: overview.stashes[0].subject, build: () => ({ type: 'stashPop', oid: overview.stashes[0].oid }) })}><Icon name="stash" /><span>Pop</span></button>
+      </div>
+      <span className="spacer" />
+      <div className="repo-badge" title={repo.path}>
+        <span className="branch-pill"><Icon name="branch" size={13} />{repo.branch ?? (repo.head ? 'HEAD destacado' : 'sem commits')}</span>
+        {repo.upstream && <small>{repo.upstream} · ↑{repo.ahead} ↓{repo.behind}</small>}
+      </div>
+      <button className="tool" disabled={busy || loading} title="Atualizar (F5)" onClick={refresh}><Icon name="refresh" /></button>
     </section>
     {historyError && <div className="alert" role="alert">{historyError}</div>}
     {operation && <div className="operation-bar">
-      <strong>{operation} em andamento</strong>
-      <button className="plain" onClick={() => switchView('changes')}>Ver alterações</button>
-      <button className="secondary" disabled={busy} onClick={() => act({ type: 'operation', operation, step: 'continue' })}>Continuar</button>
+      <strong>{{ merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick', revert: 'Revert' }[operation]} em andamento</strong>
+      {repo.changes.some(change => change.kind === 'conflict') && <span>Resolva os conflitos e continue.</span>}
+      <span className="spacer" />
+      <button className="plain" onClick={() => setView('changes')}>Ver alterações</button>
+      <button className="secondary" disabled={busy} onClick={() => void act({ type: 'operation', operation, step: 'continue' })}>Continuar</button>
       {operation !== 'merge' && <button className="secondary" disabled={busy} onClick={() => ask({
         title: 'Pular a etapa atual', description: 'O Git vai descartar a etapa atual da operação.', build: () => ({ type: 'operation', operation, step: 'skip' }),
       })}>Pular</button>}
-      <button className="secondary" disabled={busy} onClick={() => ask({
-        title: 'Cancelar ' + operation, description: 'O Git tentará restaurar o estado anterior à operação.', build: () => ({ type: 'operation', operation, step: 'abort' }),
+      <button className="secondary danger-text" disabled={busy} onClick={() => ask({
+        title: 'Abortar ' + operation, description: 'O Git tentará restaurar o estado anterior à operação.', build: () => ({ type: 'operation', operation, step: 'abort' }),
       })}>Abortar</button>
     </div>}
-    <nav className="workspace-tabs" aria-label="Navegação do repositório">
-      {([['history', 'Histórico'], ['changes', 'Alterações'], ['worktrees', 'Worktrees'], ['stash', 'Stash'], ['network', 'Remotos'], ['reviews', 'Revisões']] as const)
-        .map(([key, label]) => <button key={key} aria-pressed={view === key} onClick={() => switchView(key)}>
-          {label}{key === 'changes' && <span>{repo.changes.length}</span>}</button>)}
-    </nav>
-    <div className={'repo-layout' + (query ? ' with-diff' : '')}>
+    <div className={'repo-layout' + (detail ? ' with-detail' : '') + (detail && wide ? ' detail-wide' : '')}>
+      <RefSidebar refs={refs} repo={repo} busy={busy} act={act} ask={ask} show={showCommit} overview={overview} go={setView} />
       <div className="repo-center">
-        {view === 'history' && <section className="changes history-panel" aria-label="Histórico">
-          <div className="changes-heading"><h2>Histórico de commits</h2>
-            <span className="directory">{repo.branch ?? 'HEAD destacado'}</span></div>
-          <CommitGraph commits={commits} refs={overview?.refs ?? []} head={repo.head}
-            selected={selected?.oid ?? null} select={commit => { setSelected(commit); setQuery({ source: 'commit', oid: commit.oid }) }}
-            more={more} load={() => void moreCommits()} loading={loading} />
-          {selected && <div className="commit-actions"><span className="directory">{selected.author} · {selected.date.slice(0, 10)} · {selected.oid.slice(0, 12)}</span>
-            <div className="filter-row"><button className="plain" disabled={busy || repo.kind === 'bare'} onClick={() =>
-              ask({ title: 'Aplicar commit (cherry-pick)', description: selected.subject, build: () => ({ type: 'cherryPick', oid: selected.oid }) })}>Cherry-pick</button>
-            <button className="plain" disabled={busy || repo.kind === 'bare'} onClick={() =>
-              ask({ title: 'Reverter commit', description: 'Criar um novo commit que desfaz: ' + selected.subject, build: () => ({ type: 'revert', oid: selected.oid }) })}>Reverter</button>
-            <button className="plain" disabled={busy} onClick={() =>
-              ask({ title: 'Criar tag', label: 'Nome da tag', description: 'Tag no commit ' + selected.oid.slice(0, 12), build: name => ({ type: 'tag', name, oid: selected.oid }) })}>Tag</button>
-            {(['soft', 'mixed', 'hard'] as const).map(mode => <button key={mode} className={'plain' + (mode === 'hard' ? ' danger-text' : '')}
-              disabled={busy || repo.kind === 'bare' || !repo.branch} onClick={() => ask({
-                title: 'Reset ' + mode, description: {
-                  soft: 'Mover ' + repo.branch + ' para este commit mantendo stage e arquivos.',
-                  mixed: 'Mover ' + repo.branch + ' para este commit, limpar o stage e manter os arquivos.',
-                  hard: 'Mover ' + repo.branch + ' para este commit e APAGAR alterações não commitadas. Esta ação não pode ser desfeita.',
-                }[mode], build: () => ({ type: 'reset', oid: selected.oid, mode }),
-              })}>Reset {mode}</button>)}</div></div>}
+        <nav className="view-tabs" aria-label="Navegação do repositório">
+          {views.map((item, index) => <button key={item.key} aria-pressed={view === item.key} title={item.label + ' (Ctrl+' + (index + 1) + ')'}
+            onClick={() => { setView(item.key); if (item.key !== view) { setQuery(null); setWide(false) } }}>
+            <Icon name={item.icon} size={15} /><span className="tab-label">{item.label}</span>
+            {item.key === 'changes' && changeCount > 0 && <span className="count">{changeCount}</span>}
+            {item.key === 'stash' && !!overview?.stashes.length && <span className="count">{overview.stashes.length}</span>}
+          </button>)}
+        </nav>
+        {view === 'history' && <section className="history-panel" aria-label="Histórico">
+          <form className="search-bar" onSubmit={search}>
+            <Icon name="search" size={15} />
+            <input ref={searchBox} type="search" aria-label="Buscar commits" placeholder="Buscar commits (Ctrl+F)" value={searchText}
+              onChange={event => { setSearchText(event.target.value); if (!event.target.value) setResults(null) }} />
+            <select aria-label="Buscar por" value={searchMode} onChange={event => setSearchMode(event.target.value as SearchMode)}>
+              <option value="message">Mensagem</option><option value="author">Autor</option><option value="hash">Hash</option><option value="content">Conteúdo alterado</option>
+            </select>
+            <button className="secondary" disabled={searching}>{searching ? 'Buscando…' : 'Buscar'}</button>
+            {results && <button type="button" className="plain" onClick={() => { setResults(null); setSearchText('') }}>Limpar ({results.length})</button>}
+          </form>
+          {slow && <div className="tip-bar"><Icon name="history" size={15} /><span>Este histórico é grande e está lento. O Git pode gravar um índice (commit-graph) que acelera a leitura.</span>
+            <button className="secondary" disabled={busy} onClick={() => void act({ type: 'optimize' }).then(ok => { if (ok) setSlow(false) })}>Otimizar</button>
+            <button className="plain icon-button" aria-label="Dispensar" onClick={() => setSlow(false)}><Icon name="close" size={13} /></button></div>}
+          <div className="graph-header" aria-hidden="true"><span>Grafo e mensagem</span><span>Autor</span><span>Data</span></div>
+          <CommitGraph commits={shown} refs={refs} head={repo.head} current={repo.branch} selected={selectedOid}
+            select={commit => setQuery({ source: 'commit', oid: commit.oid })} flat={!!results}
+            more={!results && more} load={() => void moreCommits()} loading={loading || searching} drop={busy ? undefined : drop} />
         </section>}
-        {view === 'changes' && <ChangeList repo={repo} busy={busy} diff={setQuery} act={act} ask={ask}
-          lastSubject={commits.find(commit => commit.oid === repo.head)?.subject ?? null} />}
-        {view === 'worktrees' && <section className="changes"><div className="changes-heading"><h2>Worktrees</h2></div>
-          <p className="list-note">Para criar uma worktree, selecione uma branch no painel lateral.</p>
+        {view === 'changes' && <ChangesView repo={repo} busy={busy} act={act} ask={ask} query={query} open={setQuery}
+          lastSubject={commits.find(commit => commit.oid === repo.head)?.subject ?? null}
+          history={path => { setFileTarget(path); setQuery(null); setView('files') }} />}
+        {view === 'files' && <FilesView repo={repo} revision={revision} mode={mode} initial={fileTarget} />}
+        {view === 'worktrees' && <section className="list-view"><div className="changes-heading"><h2>Worktrees</h2>
+          <span className="list-note">Para criar, escolha uma branch local na barra lateral.</span></div>
           {overview?.worktrees.map(item => <div className="data-row" key={item.path}>
-            <div><strong>{item.branch ?? (item.bare ? 'Bare' : 'HEAD destacado')}</strong><small>{item.path}{item.locked ? ' · bloqueada' : ''}</small></div>
-            <button className="plain" disabled={busy || item.bare || item.path === repo.path} onClick={() => act({ type: 'worktreeOpen', path: item.path })}>Abrir</button>
-            <button className="plain" disabled={busy || item.bare || item.locked || item.path === repo.path} onClick={() => ask({
+            <Icon name="tree" /><div><strong>{item.branch ?? (item.bare ? 'Bare' : 'HEAD destacado')}</strong><small>{item.path}{item.locked ? ' · bloqueada' : ''}{item.path === repo.path ? ' · atual' : ''}</small></div>
+            <button className="plain" disabled={busy || item.bare || item.path === repo.path} onClick={() => void act({ type: 'worktreeOpen', path: item.path })}>Abrir</button>
+            <button className="plain danger-text" disabled={busy || item.bare || item.locked || item.path === repo.path} onClick={() => ask({
               title: 'Remover worktree', description: item.path, build: () => ({ type: 'worktreeRemove', path: item.path }),
             })}>Remover</button>
           </div>)}
         </section>}
-        {view === 'stash' && <section className="changes"><div className="changes-heading"><h2>Stash</h2>
-          <button className="secondary" disabled={busy || !repo.changes.length || repo.kind === 'bare'} onClick={() =>
+        {view === 'stash' && <section className="list-view"><div className="changes-heading"><h2>Stash</h2>
+          <button className="secondary" disabled={busy || !changeCount || repo.kind === 'bare'} onClick={() =>
             ask({ title: 'Guardar alterações no stash', label: 'Descrição', build: message => ({ type: 'stashSave', message }) })}>Guardar alterações</button></div>
           {!overview?.stashes.length && <div className="no-changes">Nenhum stash neste repositório.</div>}
           {overview?.stashes.map(item => <div className="data-row" key={item.key}>
-            <div><strong>{item.subject}</strong><small>{item.key}</small></div>
-            <button className="plain" disabled={busy} onClick={() => act({ type: 'stashApply', oid: item.oid })}>Aplicar</button>
+            <Icon name="stash" /><div><strong>{item.subject}</strong><small>{item.key}</small></div>
+            <button className="plain" onClick={() => showCommit(item.oid)}>Ver</button>
+            <button className="plain" disabled={busy} onClick={() => void act({ type: 'stashApply', oid: item.oid })}>Aplicar</button>
             <button className="plain" disabled={busy} onClick={() => ask({ title: 'Aplicar e remover stash', description: item.subject, build: () => ({ type: 'stashPop', oid: item.oid }) })}>Pop</button>
-            <button className="plain" disabled={busy} onClick={() => ask({ title: 'Excluir stash', description: item.subject, build: () => ({ type: 'stashDrop', oid: item.oid }) })}>Excluir</button>
+            <button className="plain danger-text" disabled={busy} onClick={() => ask({ title: 'Excluir stash', description: item.subject, build: () => ({ type: 'stashDrop', oid: item.oid }) })}>Excluir</button>
           </div>)}</section>}
-        {view === 'network' && <section className="changes"><div className="changes-heading"><h2>Remotos</h2></div>
+        {view === 'network' && <section className="list-view"><div className="changes-heading"><h2>Remotos</h2></div>
           {!overview?.remotes.length && <div className="no-changes">Nenhum remoto configurado no repositório.</div>}
-          {overview?.remotes.map(remote => <div className="data-row" key={remote}>
-            <div><strong>{remote}</strong>{repo.upstream?.startsWith(remote + '/') && <small>{repo.upstream} · ↑ {repo.ahead} ↓ {repo.behind}</small>}</div>
-            <button className="secondary" disabled={busy} onClick={() => act({ type: 'fetch', remote })}>Fetch</button>
-            <button className="secondary" disabled={busy || !repo.branch || repo.kind === 'bare'} onClick={() => act({ type: 'pull', remote })}>Pull</button>
+          {overview?.remotes.map(name => <div className="data-row" key={name}>
+            <Icon name="cloud" /><div><strong>{name}</strong>{repo.upstream?.startsWith(name + '/') && <small>{repo.upstream} · ↑ {repo.ahead} ↓ {repo.behind}</small>}</div>
+            <button className="secondary" disabled={busy} onClick={() => void act({ type: 'fetch', remote: name })}>Fetch</button>
+            <button className="secondary" disabled={busy || !repo.branch || repo.kind === 'bare'} onClick={() => void act({ type: 'pull', remote: name })}>Pull</button>
             <button className="primary" disabled={busy || !repo.branch || repo.kind === 'bare'} onClick={() => ask({
-              title: 'Publicar commits (push)', description: 'Enviar a branch ' + repo.branch + ' para ' + remote + '.', build: () => ({ type: 'push', remote }),
+              title: 'Publicar commits (push)', description: 'Enviar a branch ' + repo.branch + ' para ' + name + '.', build: () => ({ type: 'push', remote: name }),
             })}>Push</button>
           </div>)}</section>}
         {view === 'reviews' && <Reviews repo={repo} preview={setQuery} />}
       </div>
-      {query ? <DiffPanel repo={repo} query={query} choose={setQuery} close={dismiss} busy={busy} ask={ask} act={act} />
-        : <BranchControls refs={overview?.refs ?? []} repo={repo} busy={busy} act={act} ask={ask} preview={preview} />}
+      {detail && <DetailPanel repo={repo} query={detail} choose={setQuery} commit={selectedCommit} busy={busy} act={act} ask={ask}
+        close={() => { setQuery(null); setWide(false) }} mode={mode} setMode={setMode} wide={wide} setWide={setWide} rebase={setRebaseBase} />}
     </div>
+    {rebaseBase && <RebaseDialog repo={repo} base={rebaseBase} close={() => setRebaseBase(null)} act={action => void act(action)} />}
   </>
 }
 
 function App() {
   const [recent, setRecent] = useState<Recent[]>([])
+  const [tabs, setTabs] = useState<Recent[]>(() => { try { return JSON.parse(localStorage.getItem('gittrama.tabs') ?? '[]') } catch { return [] } })
   const [repo, setRepo] = useState<Repository | null>(null)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(true)
   const [prompt, setPrompt] = useState<PromptSpec | null>(null)
-
-  function apply(result: Result<Repository> | null, remember: boolean) {
-    if (!result) return
-    if (!result.ok) {
-      setError(result.message)
-      setUntrusted(result.untrusted ?? null)
-      return
-    }
-    setUntrusted(null)
-    setRepo(result.value)
-    if (remember) {
-      const { path, name, kind } = result.value
-      setRecent(items => [{ path, name, kind }, ...items.filter(item => item.path !== path)].slice(0, 12))
-    }
-  }
-
+  const [palette, setPalette] = useState(false)
+  const [cloning, setCloning] = useState(false)
   const [untrusted, setUntrusted] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const [progress, setProgress] = useState<RemoteProgress | null>(null)
   const [cancelling, setCancelling] = useState(false)
-  useEffect(() => window.marco.onProgress(value => {
-    setProgress(value)
-    if (!value) setCancelling(false)
-  }), [])
+  // Cada aba lembra a própria visão.
+  const [viewMap, setViewMap] = useState<Record<string, View>>({})
+  const view: View = (repo && viewMap[repo.path]) || 'history'
+  const setView = useCallback((next: View) => { if (repo) setViewMap(map => ({ ...map, [repo.path]: next })) }, [repo?.path])
+  const [undo, setUndo] = useState<UndoState>({ undo: null, redo: null })
+  const [theme, setTheme] = useState<Theme>(() => stored('gittrama.theme', 'system', ['system', 'light', 'dark'] as const))
+  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
+  const dark = theme === 'dark' || (theme === 'system' && systemDark)
+  useEffect(() => {
+    const media = matchMedia('(prefers-color-scheme: dark)')
+    const change = () => setSystemDark(media.matches)
+    media.addEventListener('change', change)
+    return () => media.removeEventListener('change', change)
+  }, [])
+  useEffect(() => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; localStorage.setItem('gittrama.theme', theme) }, [dark, theme])
+  useEffect(() => { localStorage.setItem('gittrama.tabs', JSON.stringify(tabs)) }, [tabs])
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(''), 6000)
+    return () => clearTimeout(timer)
+  }, [notice])
+  useEffect(() => window.marco.onProgress(value => { setProgress(value); if (!value) setCancelling(false) }), [])
+
   const busyRef = useRef(true)
   busyRef.current = busy || prompt !== null
   const hasRepo = repo !== null
 
+  function apply(result: Result<Repository> | null, remember: boolean) {
+    if (!result) return false
+    if (!result.ok) { setError(result.message); setUntrusted(result.untrusted ?? null); return false }
+    setUntrusted(null)
+    setRepo(result.value)
+    const { path, name, kind } = result.value
+    setTabs(items => items.some(item => item.path === path) ? items : [...items, { path, name, kind }].slice(-12))
+    if (remember) setRecent(items => [{ path, name, kind }, ...items.filter(item => item.path !== path)].slice(0, 12))
+    return true
+  }
+
   useEffect(() => {
-    window.marco.initial().then(data => {
-      setRecent(data.recent)
-      apply(data.active, false)
-    }).catch(() => setError('Não foi possível iniciar o GitTrama.')).finally(() => setBusy(false))
+    window.marco.initial().then(data => { setRecent(data.recent); apply(data.active, false) })
+      .catch(() => setError('Não foi possível iniciar o GitTrama.')).finally(() => setBusy(false))
   }, [])
+
+  const refreshUndo = useCallback(() => {
+    if (!repo) return
+    window.marco.undoState(repo.path).then(setUndo).catch(() => setUndo({ undo: null, redo: null }))
+  }, [repo?.path])
+  useEffect(() => { refreshUndo() }, [refreshUndo, revision, repo?.head])
 
   useEffect(() => {
     if (!hasRepo) return
@@ -501,45 +586,146 @@ function App() {
   async function operation(call: () => Promise<Result<Repository> | null>, remember: boolean) {
     setBusy(true)
     setError('')
-    try { apply(await call(), remember) }
-    catch { setError('O GitTrama não conseguiu concluir a operação.') }
+    try { const opened = apply(await call(), remember); if (opened) setRevision(value => value + 1); return opened }
+    catch { setError('O GitTrama não conseguiu concluir a operação.'); return false }
     finally { setBusy(false) }
   }
   const browse = () => void operation(window.marco.browse, true)
-  async function act(action: Action) {
-    if (!repo) return
+  const init = () => void operation(window.marco.init, true)
+  const refresh = () => { setRevision(value => value + 1); void operation(window.marco.refresh, false) }
+  const openTab = (path: string) => { if (path !== repo?.path) void operation(() => window.marco.openRecent(path), true) }
+  const closeTab = (path: string) => {
+    const rest = tabs.filter(item => item.path !== path)
+    setTabs(rest)
+    if (path === repo?.path) {
+      if (rest.length) openTab(rest[rest.length - 1].path)
+      else { setRepo(null); setUndo({ undo: null, redo: null }) }
+    }
+  }
+  const act: Act = async action => {
+    if (!repo) return false
     setBusy(true)
     setError('')
     try {
       const result = await window.marco.act(repo.path, action)
-      if (!result) return
-      if (!result.ok) { setError(result.message); return }
+      if (!result) return false
+      if (!result.ok) { setError(result.message); return false }
       apply({ ok: true, value: result.value.repository }, action.type === 'worktreeOpen')
       setRevision(value => value + 1)
-      if (result.value.message) setError(result.value.message)
-    } catch { setError('O GitTrama não conseguiu concluir a operação.') }
+      if (result.value.message) setNotice(result.value.message)
+      return true
+    } catch { setError('O GitTrama não conseguiu concluir a operação.'); return false }
     finally { setBusy(false) }
   }
+  async function runUndo(direction: 'undo' | 'redo') {
+    if (!repo || busyRef.current) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await window.marco.undo(repo.path, direction)
+      if (!result.ok) { setError(result.message); return }
+      apply({ ok: true, value: result.value.repository }, false)
+      setRevision(value => value + 1)
+      if (result.value.message) setNotice(result.value.message)
+    } catch { setError('Não foi possível ' + (direction === 'undo' ? 'desfazer.' : 'refazer.')) }
+    finally { setBusy(false) }
+  }
+
+  const commands: Command[] = useMemo(() => {
+    const list: Command[] = [
+      { id: 'open', group: 'Repositório', label: 'Abrir repositório', icon: 'folder', shortcut: 'Ctrl+O', run: browse },
+      { id: 'clone', group: 'Repositório', label: 'Clonar repositório', icon: 'clone', run: () => setCloning(true) },
+      { id: 'init', group: 'Repositório', label: 'Criar repositório novo', icon: 'plus', run: init },
+      { id: 'theme-light', group: 'Aparência', label: 'Tema claro', icon: 'sun', run: () => setTheme('light') },
+      { id: 'theme-dark', group: 'Aparência', label: 'Tema escuro', icon: 'moon', run: () => setTheme('dark') },
+      { id: 'theme-system', group: 'Aparência', label: 'Tema do sistema', icon: 'command', run: () => setTheme('system') },
+    ]
+    recent.forEach(item => list.push({ id: 'recent:' + item.path, group: 'Abrir', label: item.name + ' — ' + item.path, icon: 'folder', run: () => void operation(() => window.marco.openRecent(item.path), true) }))
+    if (repo) {
+      views.forEach((item, index) => list.push({ id: 'view:' + item.key, group: 'Ir para', label: item.label, icon: item.icon, shortcut: 'Ctrl+' + (index + 1), run: () => setView(item.key) }))
+      list.push(
+        { id: 'refresh', group: 'Repositório', label: 'Atualizar', icon: 'refresh', shortcut: 'F5', run: refresh },
+        { id: 'undo', group: 'Editar', label: undo.undo ? 'Desfazer: ' + undo.undo : 'Desfazer', icon: 'undo', shortcut: 'Ctrl+Z', disabled: !undo.undo, run: () => void runUndo('undo') },
+        { id: 'redo', group: 'Editar', label: undo.redo ? 'Refazer: ' + undo.redo : 'Refazer', icon: 'redo', shortcut: 'Ctrl+Shift+Z', disabled: !undo.redo, run: () => void runUndo('redo') },
+        { id: 'search', group: 'Histórico', label: 'Buscar commits', icon: 'search', shortcut: 'Ctrl+F', run: () => signal('search') },
+        { id: 'commit', group: 'Alterações', label: 'Escrever commit', icon: 'commit', shortcut: 'Ctrl+Enter', run: () => { setView('changes'); setTimeout(() => signal('commit'), 50) } },
+        { id: 'optimize', group: 'Repositório', label: 'Otimizar histórico (commit-graph)', icon: 'refresh', run: () => void act({ type: 'optimize' }).then(ok => { if (ok) setNotice('Repositório otimizado.') }) },
+        { id: 'stage-all', group: 'Alterações', label: 'Incluir tudo no stage', icon: 'plus', run: () => void act({ type: 'stageAll' }) },
+        { id: 'unstage-all', group: 'Alterações', label: 'Retirar tudo do stage', icon: 'close', run: () => void act({ type: 'unstageAll' }) },
+        { id: 'branch', group: 'Branch', label: 'Criar branch', icon: 'branch', run: () => setPrompt({ title: 'Criar branch', label: 'Nome da branch', build: branch => ({ type: 'create', branch }) }) },
+        { id: 'stash', group: 'Stash', label: 'Guardar alterações no stash', icon: 'stash', run: () => setPrompt({ title: 'Guardar alterações no stash', label: 'Descrição', build: message => ({ type: 'stashSave', message }) }) },
+        { id: 'close-tab', group: 'Abas', label: 'Fechar aba atual', icon: 'close', shortcut: 'Ctrl+W', run: () => closeTab(repo.path) },
+      )
+      const remote = repo.upstream?.split('/')[0] ?? 'origin'
+      list.push(
+        { id: 'fetch', group: 'Remoto', label: 'Fetch de ' + remote, icon: 'fetch', run: () => void act({ type: 'fetch', remote }) },
+        { id: 'pull', group: 'Remoto', label: 'Pull de ' + remote, icon: 'pull', disabled: !repo.branch, run: () => void act({ type: 'pull', remote }) },
+        { id: 'push', group: 'Remoto', label: 'Push para ' + remote, icon: 'push', disabled: !repo.branch, run: () => setPrompt({ title: 'Publicar commits (push)', description: 'Enviar a branch ' + repo.branch + ' para ' + remote + '.', build: () => ({ type: 'push', remote }) }) },
+      )
+    }
+    return list
+  }, [repo, recent, undo, tabs])
+
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+      const modal = !!document.querySelector('.dialog-overlay')
+      const key = event.key.toLowerCase()
+      if (event.ctrlKey && !event.altKey && key === 'k') { event.preventDefault(); if (!modal) setPalette(true); return }
+      if (modal) return
+      if (event.key === 'F5') { event.preventDefault(); if (repo && !busyRef.current) refresh(); return }
+      if (!event.ctrlKey || event.altKey) return
+      if (key === 'o') { event.preventDefault(); if (!busyRef.current) browse() }
+      else if (key === 'f' && repo) { event.preventDefault(); signal('search') }
+      else if (key === 'w' && repo) { event.preventDefault(); closeTab(repo.path) }
+      else if (key === 'enter' && repo && !typing) { event.preventDefault(); setView('changes'); setTimeout(() => signal('commit'), 50) }
+      else if (/^[1-7]$/.test(event.key) && repo) { event.preventDefault(); setView(views[Number(event.key) - 1].key) }
+      else if (key === 'tab' && tabs.length > 1 && repo) {
+        event.preventDefault()
+        const index = tabs.findIndex(item => item.path === repo.path)
+        openTab(tabs[(index + (event.shiftKey ? tabs.length - 1 : 1)) % tabs.length].path)
+      } else if (!typing && repo && ((key === 'z' && event.shiftKey) || key === 'y')) { event.preventDefault(); void runUndo('redo') }
+      else if (!typing && repo && key === 'z') { event.preventDefault(); void runUndo('undo') }
+    }
+    window.addEventListener('keydown', keydown)
+    return () => window.removeEventListener('keydown', keydown)
+  })
 
   return <div className="shell">
     <aside className="rail">
       <div className="brand"><span className="brand-icon" aria-hidden="true"><i /><i /><i /></span><span>GitTrama</span></div>
-      <button className="primary rail-open" disabled={busy} onClick={browse}><span aria-hidden="true">＋</span> Abrir repositório</button>
+      <div className="rail-actions">
+        <button className="rail-button" disabled={busy} onClick={browse} title="Abrir (Ctrl+O)"><Icon name="folder" /><span>Abrir</span></button>
+        <button className="rail-button" disabled={busy} onClick={() => setCloning(true)}><Icon name="clone" /><span>Clonar</span></button>
+        <button className="rail-button" disabled={busy} onClick={init}><Icon name="plus" /><span>Criar</span></button>
+      </div>
       <nav aria-label="Repositórios recentes" className="recent">
         <h2>Recentes</h2>
         {recent.length === 0 && <p>Nenhum repositório aberto.</p>}
         {recent.map(item => <button className="recent-item" key={item.path} aria-current={repo?.path === item.path || undefined}
           title={item.path} disabled={busy} onClick={() => void operation(() => window.marco.openRecent(item.path), true)}>
-          <span className="repo-icon" aria-hidden="true">◇</span>
+          <span className="repo-icon" aria-hidden="true">{item.name.slice(0, 1).toUpperCase()}</span>
           <span><strong>{item.name}</strong><small>{kinds[item.kind]}</small></span>
         </button>)}
       </nav>
+      <div className="rail-footer">
+        <button className="rail-button" onClick={() => setPalette(true)} title="Paleta de comandos (Ctrl+K)"><Icon name="command" /><span>Comandos</span><kbd>Ctrl K</kbd></button>
+        <button className="rail-button" onClick={() => setTheme(dark ? 'light' : 'dark')} title={'Tema: ' + { system: 'sistema', light: 'claro', dark: 'escuro' }[theme]}>
+          <Icon name={dark ? 'sun' : 'moon'} /><span>{dark ? 'Tema claro' : 'Tema escuro'}</span></button>
+      </div>
     </aside>
     <main className="workspace" aria-busy={busy}>
-      <header className="topbar"><span>Área de trabalho</span><span className="topbar-separator">/</span><strong>{repo?.name ?? 'Repositórios'}</strong></header>
+      <header className="tabbar" role="tablist" aria-label="Repositórios abertos">
+        {tabs.map(item => <div key={item.path} role="tab" aria-selected={item.path === repo?.path} className="repo-tab" title={item.path}>
+          <button className="plain tab-open" disabled={busy} onClick={() => openTab(item.path)}>{item.name}</button>
+          <button className="plain tab-close" aria-label={'Fechar ' + item.name} onClick={() => closeTab(item.path)}><Icon name="close" size={12} /></button>
+        </div>)}
+        <button className="plain tab-add" title="Abrir repositório" aria-label="Abrir repositório" disabled={busy} onClick={browse}><Icon name="plus" size={14} /></button>
+      </header>
       <div className="content">
         {progress && <div className="progress-panel" role="status" aria-live="polite">
-          <div className="progress-text"><strong>{{ fetch: 'Fetch', pull: 'Pull', push: 'Push' }[progress.action]} em andamento</strong>
+          <div className="progress-text"><strong>{{ fetch: 'Fetch', pull: 'Pull', push: 'Push', clone: 'Clone' }[progress.action]} em andamento</strong>
             <span className="mono">{progress.line}</span></div>
           {(() => {
             const percent = /(\d{1,3})%/.exec(progress.line)?.[1]
@@ -550,31 +736,36 @@ function App() {
             void window.marco.cancel().catch(() => setCancelling(false))
           }}>{cancelling ? 'Cancelando…' : 'Cancelar'}</button>
         </div>}
-        {error && <div className="alert" role="alert">{error}
+        {error && <div className="alert" role="alert"><span>{error}</span><button className="plain icon-button" aria-label="Fechar aviso" onClick={() => { setError(''); setUntrusted(null) }}><Icon name="close" size={13} /></button>
           {untrusted && <div className="trust-box">
             <p>Pasta: <span className="mono">{untrusted}</span></p>
             <p>Isso acontece com discos externos ou pastas criadas em outra instalação do Windows. Confie apenas em pastas que são suas.
               A liberação fica salva só no GitTrama e não altera a configuração global do Git.</p>
-            <button className="primary" disabled={busy} onClick={() => {
-              const target = untrusted
-              void operation(() => window.marco.trust(target), true)
-            }}>Confiar nesta pasta e abrir</button>
+            <button className="primary" disabled={busy} onClick={() => { const target = untrusted; void operation(() => window.marco.trust(target), true) }}>Confiar nesta pasta e abrir</button>
           </div>}
         </div>}
-        {repo ? <RepositoryView key={repo.path} repo={repo} revision={revision} busy={busy}
-          refresh={() => { setRevision(value => value + 1); void operation(window.marco.refresh, false) }} act={action => void act(action)} ask={setPrompt} />
+        {repo ? <RepositoryView key={repo.path} repo={repo} revision={revision} busy={busy} act={act} ask={setPrompt}
+          view={view} setView={setView} undo={undo} runUndo={direction => void runUndo(direction)} refresh={refresh} />
           : <section className="welcome">
             <div className="welcome-mark" aria-hidden="true"><span /><span /><span /><span /></div>
-            <h1>Abra um repositório Git</h1>
-            <p>Escolha uma pasta para consultar a branch atual e revisar as alterações nos seus arquivos.</p>
-            <button className="primary" onClick={browse} disabled={busy}><span aria-hidden="true">＋</span> Escolher pasta</button>
+            <h1>Bem-vindo ao GitTrama</h1>
+            <p>Abra uma pasta com Git, clone um repositório remoto ou comece um projeto novo.</p>
+            <div className="welcome-actions">
+              <button className="welcome-card" onClick={browse} disabled={busy}><Icon name="folder" size={22} /><strong>Abrir</strong><small>Pasta já versionada</small></button>
+              <button className="welcome-card" onClick={() => setCloning(true)} disabled={busy}><Icon name="clone" size={22} /><strong>Clonar</strong><small>GitHub, GitLab ou outro</small></button>
+              <button className="welcome-card" onClick={init} disabled={busy}><Icon name="plus" size={22} /><strong>Criar</strong><small>Repositório novo</small></button>
+            </div>
+            <p className="list-note">Ctrl+K abre a paleta de comandos.</p>
           </section>}
       </div>
       <footer className="footer"><span className={busy ? 'indicator loading' : 'indicator'} />
-        <span role="status">{busy ? 'Consultando o Git…' : repo ? 'Repositório aberto' : 'Pronto'}</span>
+        <span role="status">{busy ? 'Consultando o Git…' : repo ? repo.path : 'Pronto'}</span>
+        {notice && <span className="notice" role="status">{notice}</span>}
       </footer>
     </main>
     {prompt && <Prompt spec={prompt} close={() => setPrompt(null)} act={action => void act(action)} />}
+    {palette && <CommandPalette commands={commands} close={() => setPalette(false)} />}
+    {cloning && <CloneDialog close={() => setCloning(false)} clone={(url, folder) => void operation(() => window.marco.clone(url, folder), true)} />}
   </div>
 }
 
