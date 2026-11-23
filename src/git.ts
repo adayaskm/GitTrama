@@ -3,7 +3,24 @@ import { access, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Change, Repository } from './contracts.ts'
 
-export class GitError extends Error {}
+export class GitError extends Error {
+  untrusted?: string
+}
+
+// Pastas que o usuário liberou no GitTrama apesar de pertencerem a outro usuário do Windows.
+// São passadas ao Git só nos comandos do app (-c safe.directory), sem mudar a configuração global.
+let trusted: string[] = []
+export function setTrustedDirectories(list: string[]) {
+  trusted = [...new Set(list.filter(item => typeof item === 'string' && item.length > 0 && item.length < 1024 && !item.includes('\0')))].slice(0, 100)
+}
+function trustArgs() {
+  return trusted.flatMap(item => ['-c', 'safe.directory=' + item])
+}
+function untrustedError(stderr: string) {
+  const error = new GitError('O Git recusou acesso porque a pasta pertence a outro usuário do Windows.')
+  error.untrusted = /repository at '([^']+)'/.exec(stderr)?.[1]
+  return error
+}
 
 export async function locateGit(): Promise<string> {
   const name = process.platform === 'win32' ? 'git.exe' : 'git'
@@ -38,6 +55,7 @@ export function runGit(git: string, cwd: string, args: string[], acceptMissing =
       '--no-optional-locks',
       ...(fileCommands.includes(args[0]) ? ['--literal-pathspecs'] : []),
       '-c', 'core.fsmonitor=false',
+      ...trustArgs(),
       '-C', cwd,
       ...args,
     ], {
@@ -59,9 +77,7 @@ export function runGit(git: string, cwd: string, args: string[], acceptMissing =
       if (/not a git repository/i.test(stderr)) {
         return reject(new GitError('A pasta selecionada não pertence a um repositório Git.'))
       }
-      if (/dubious ownership/i.test(stderr)) {
-        return reject(new GitError('O Git recusou acesso porque o repositório pertence a outro usuário.'))
-      }
+      if (/dubious ownership/i.test(stderr)) return reject(untrustedError(stderr))
       const diagnostic = stderr.trim().split(/\r?\n/)
       reject(new GitError(diagnostic.find(line => /^(fatal|error):/.test(line))
         || diagnostic[0] || 'Não foi possível consultar o Git.'))
@@ -89,7 +105,7 @@ export function runGitStreaming(git: string, cwd: string, args: string[], contex
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)))
   return new Promise((resolve, reject) => {
     if (context.signal?.aborted) return reject(new GitError('Operação cancelada.'))
-    const child = spawn(git, ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', cwd, ...args], {
+    const child = spawn(git, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...trustArgs(), '-C', cwd, ...args], {
       cwd: path.dirname(git),
       env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', LC_ALL: 'C' },
       windowsHide: true,
@@ -129,6 +145,7 @@ export function runGitStreaming(git: string, cwd: string, args: string[], contex
       if (cancelled) return finish(new GitError('Operação cancelada.'))
       if (timedOut) return finish(new GitError('O Git não respondeu a tempo.'))
       if (code === 0) return finish(null)
+      if (/dubious ownership/i.test(stderr)) return finish(untrustedError(stderr))
       const diagnostic = stderr.split(/\r\n|\r|\n/).map(line => line.trim()).filter(Boolean)
       finish(new GitError(diagnostic.find(line => /^(fatal|error):/.test(line))
         || diagnostic.find(line => /rejected|denied|could not/i.test(line))

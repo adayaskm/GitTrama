@@ -66,7 +66,7 @@ export type ReviewDraft = { title: string; body: string; head: string; base: str
 
 export type Result<T> =
   | { ok: true; value: T }
-  | { ok: false; message: string }
+  | { ok: false; message: string; untrusted?: string }
 
 export interface MarcoApi {
   initial(): Promise<{ recent: Recent[]; active: Result<Repository> | null }>
@@ -86,4 +86,5 @@ export interface MarcoApi {
   onChanged(listener: (kind: 'files' | 'refs') => void): () => void
   onProgress(listener: (progress: RemoteProgress | null) => void): () => void
   cancel(): Promise<boolean>
+  trust(directory: string): Promise<Result<Repository>>
 }

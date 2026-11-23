@@ -442,8 +442,10 @@ function App() {
     if (!result) return
     if (!result.ok) {
       setError(result.message)
+      setUntrusted(result.untrusted ?? null)
       return
     }
+    setUntrusted(null)
     setRepo(result.value)
     if (remember) {
       const { path, name, kind } = result.value
@@ -451,6 +453,7 @@ function App() {
     }
   }
 
+  const [untrusted, setUntrusted] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const [progress, setProgress] = useState<RemoteProgress | null>(null)
   const [cancelling, setCancelling] = useState(false)
@@ -547,7 +550,17 @@ function App() {
             void window.marco.cancel().catch(() => setCancelling(false))
           }}>{cancelling ? 'Cancelando…' : 'Cancelar'}</button>
         </div>}
-        {error && <div className="alert" role="alert">{error}</div>}
+        {error && <div className="alert" role="alert">{error}
+          {untrusted && <div className="trust-box">
+            <p>Pasta: <span className="mono">{untrusted}</span></p>
+            <p>Isso acontece com discos externos ou pastas criadas em outra instalação do Windows. Confie apenas em pastas que são suas.
+              A liberação fica salva só no GitTrama e não altera a configuração global do Git.</p>
+            <button className="primary" disabled={busy} onClick={() => {
+              const target = untrusted
+              void operation(() => window.marco.trust(target), true)
+            }}>Confiar nesta pasta e abrir</button>
+          </div>}
+        </div>}
         {repo ? <RepositoryView key={repo.path} repo={repo} revision={revision} busy={busy}
           refresh={() => { setRevision(value => value + 1); void operation(window.marco.refresh, false) }} act={action => void act(action)} ask={setPrompt} />
           : <section className="welcome">

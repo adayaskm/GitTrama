@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { watch, type FSWatcher } from 'node:fs'
 import path from 'node:path'
 import type { Action, DiffQuery, Recent, Repository, Result, ReviewDraft } from './contracts.ts'
-import { GitError, inspectRepository, locateGit, runGit } from './git.ts'
+import { GitError, inspectRepository, locateGit, runGit, setTrustedDirectories } from './git.ts'
 import { readDiff, readHistory, readOverview, refreshAfterAction } from './features.ts'
 import { createReview, listReviews, providerProject, providerRequest, reviewAddress } from './providers.ts'
 import { connected, getToken, saveToken } from './vault.ts'
@@ -125,8 +125,37 @@ async function openRepository(directory: string, remember = true): Promise<Resul
     }
     return { ok: true, value: repository }
   } catch (error) {
+    if (error instanceof GitError && error.untrusted) {
+      pendingTrust = { untrusted: error.untrusted, directory }
+      return { ok: false, message: error.message, untrusted: error.untrusted }
+    }
     return { ok: false, message: error instanceof GitError ? error.message : 'Não foi possível ler o repositório.' }
   }
+}
+
+let pendingTrust: { untrusted: string; directory: string } | null = null
+let trustedList: string[] = []
+
+function trustPath() {
+  return path.join(app.getPath('userData'), 'trusted.json')
+}
+
+async function loadTrusted() {
+  try {
+    const value: unknown = JSON.parse(await readFile(trustPath(), 'utf8'))
+    trustedList = Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+  } catch { trustedList = [] }
+  setTrustedDirectories(trustedList)
+}
+
+async function saveTrusted() {
+  const file = trustPath()
+  const temporary = file + '.' + randomUUID() + '.tmp'
+  try {
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(temporary, JSON.stringify(trustedList, null, 2) + '\n')
+    await rename(temporary, file)
+  } finally { await rm(temporary, { force: true }).catch(() => {}) }
 }
 
 function createWindow() {
@@ -166,6 +195,7 @@ else {
         },
       })
     })
+    await loadTrusted()
     recent = await readRecent()
     if (!recent.length && !dataOverride) {
       recent = await readRecent(path.join(app.getPath('appData'), 'Marco', 'recent.json'))
@@ -277,6 +307,18 @@ else {
           if (remoteAction) send(null)
         }
       })
+    }))
+    register('marco:trust', untrusted => exclusive(async (): Promise<Result<Repository>> => {
+      // Só aceita a pasta que o próprio Git acabou de recusar, nunca um caminho arbitrário do renderer.
+      if (!pendingTrust || typeof untrusted !== 'string' || untrusted !== pendingTrust.untrusted) {
+        return { ok: false, message: 'Abra o repositório novamente antes de confiar na pasta.' }
+      }
+      const { directory } = pendingTrust
+      pendingTrust = null
+      trustedList = [...new Set([...trustedList, untrusted])]
+      setTrustedDirectories(trustedList)
+      await saveTrusted().catch(error => console.error('Não foi possível salvar as pastas confiáveis.', error))
+      return openRepository(directory)
     }))
     register('marco:cancel', async () => {
       if (!remoteOperation) return false

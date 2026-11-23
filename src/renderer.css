@@ -203,3 +203,6 @@ td:first-child .status { margin-left: 8px; }
 .hunk-bar { flex-wrap: wrap; row-gap: 2px; }
 .hunk-bar .directory { white-space: nowrap; }
 .hunk-bar button { white-space: nowrap; }
+.trust-box { margin-top: 10px; font-weight: 400; }
+.trust-box p { margin: 4px 0; overflow-wrap: anywhere; }
+.trust-box .mono { font: 12px Consolas, monospace; }

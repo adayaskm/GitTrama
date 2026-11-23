@@ -33,5 +33,6 @@ const api: MarcoApi = {
     return () => { ipcRenderer.removeListener('marco:progress', handler) }
   },
   cancel: () => ipcRenderer.invoke('marco:cancel'),
+  trust: directory => ipcRenderer.invoke('marco:trust', directory),
 }
 contextBridge.exposeInMainWorld('marco', api)
