@@ -1,6 +1,7 @@
 import { app, autoUpdater, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { watch, type FSWatcher } from 'node:fs'
 import path from 'node:path'
 import type { Action, DiffQuery, Recent, Repository, Result, ReviewDraft } from './contracts.ts'
 import { GitError, inspectRepository, locateGit, runGit } from './git.ts'
@@ -65,10 +66,56 @@ async function persistRecent() {
   }
 }
 
+let watchers: FSWatcher[] = []
+let watchedPath: string | null = null
+let pendingKind: 'files' | 'refs' | null = null
+let watchTimer: NodeJS.Timeout | null = null
+
+function notify(kind: 'files' | 'refs') {
+  if (pendingKind !== 'refs') pendingKind = kind
+  if (watchTimer) clearTimeout(watchTimer)
+  watchTimer = setTimeout(() => {
+    const sent = pendingKind
+    pendingKind = null
+    watchTimer = null
+    if (sent && window && !window.isDestroyed()) window.webContents.send('marco:changed', sent)
+  }, 600)
+}
+
+function watchRepository(repository: Repository) {
+  if (watchedPath === repository.path) return
+  for (const watcher of watchers) watcher.close()
+  watchers = []
+  watchedPath = repository.path
+  const add = (target: string, recursive: boolean, listener: (name: string) => void) => {
+    try {
+      const watcher = watch(target, { recursive, persistent: false }, (_event, name) => listener(String(name ?? '')))
+      watcher.on('error', () => watcher.close())
+      watchers.push(watcher)
+    } catch { /* Watching is best effort; the focus refresh still applies. */ }
+  }
+  const internal = (name: string) => {
+    const normalized = name.replace(/\\/g, '/')
+    if (/(^|\/)(index\.lock|.*\.lock)$/.test(normalized) || normalized.startsWith('objects/') || normalized.startsWith('logs/')) return
+    notify(normalized === 'index' ? 'files' : 'refs')
+  }
+  add(repository.gitDir, true, internal)
+  if (path.normalize(repository.commonDir) !== path.normalize(repository.gitDir)) add(repository.commonDir, true, internal)
+  if (repository.kind !== 'bare') {
+    const gitInside = path.relative(repository.path, repository.gitDir).replace(/\\/g, '/')
+    add(repository.path, true, name => {
+      const normalized = name.replace(/\\/g, '/')
+      if (!normalized || normalized === gitInside || normalized.startsWith(gitInside + '/') || /(^|\/)node_modules(\/|$)/.test(normalized)) return
+      notify('files')
+    })
+  }
+}
+
 async function openRepository(directory: string, remember = true): Promise<Result<Repository>> {
   try {
     const repository = await inspectRepository(await locateGit(), directory)
     active = repository
+    watchRepository(repository)
     if (remember) {
       const { path: root, name, kind } = repository
       const identity = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value

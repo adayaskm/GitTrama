@@ -50,7 +50,7 @@ function parseStashes(value: string): Stash[] {
 export async function readOverview(git: string, repo: Repository): Promise<Overview> {
   const run = (args: string[]) => runGit(git, repo.path, args)
   const exists = async (relative: string) => stat(path.join(repo.gitDir, relative)).then(() => true, () => false)
-  const [refs, remotes, stashes, worktrees, rebase, merge, cherry] = await Promise.all([
+  const [refs, remotes, stashes, worktrees, rebase, merge, cherry, revert] = await Promise.all([
     run(['for-each-ref', '--sort=refname', '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(symref)%00%(objecttype)%00%(*objecttype)', 'refs/heads', 'refs/remotes', 'refs/tags']),
     run(['remote']),
     run(['stash', 'list', '--format=%gd%x00%H%x00%s']),
@@ -58,10 +58,12 @@ export async function readOverview(git: string, repo: Repository): Promise<Overv
     Promise.all([exists('rebase-merge'), exists('rebase-apply')]).then(items => items.some(Boolean)),
     exists('MERGE_HEAD'),
     exists('CHERRY_PICK_HEAD'),
+    exists('REVERT_HEAD'),
   ])
   return {
     refs: parseRefs(refs), remotes: lines(remotes), stashes: parseStashes(stashes),
-    worktrees: parseWorktrees(worktrees), operation: rebase ? 'rebase' : merge ? 'merge' : cherry ? 'cherry-pick' : null,
+    worktrees: parseWorktrees(worktrees),
+    operation: rebase ? 'rebase' : merge ? 'merge' : cherry ? 'cherry-pick' : revert ? 'revert' : null,
   }
 }
 
@@ -122,7 +124,7 @@ export async function readDiff(git: string, repo: Repository, query: DiffQuery):
   let output: string
   if (query.source === 'commit') {
     const commit = oid(query.oid)
-    output = await runGit(git, repo.path, ['show', '--format=', '--first-parent', '--diff-merges=first-parent', ...diffArgs, commit, '--'])
+    output = await runGit(git, repo.path, ['show', '--format=Autor: %an <%ae>%nData:  %aI%n%n%B%n', '--stat', '--patch', '--first-parent', '--diff-merges=first-parent', ...diffArgs, commit, '--'])
   } else if (query.source === 'review') {
     const head = oid(query.oid)
     const base = query.baseOid
@@ -196,7 +198,56 @@ export async function executeAction(git: string, repo: Repository, action: Actio
       await run(repo.head ? ['restore', '--staged', '--', ...paths(change)] : ['rm', '--cached', '-f', '--', ...paths(change)])
       return
     }
-    case 'commit': await run(['commit', '-m', message(action.message)], 120000); return
+    case 'commit':
+      if (action.amend && !repo.head) throw new GitError('Ainda não há commit para corrigir.')
+      await run(['commit', ...(action.amend ? ['--amend'] : []), '-m', message(action.message)], 120000); return
+    case 'discard': {
+      const change = liveChange(repo, action.path)
+      if (change.kind === 'conflict') throw new GitError('Resolva o conflito antes de descartar o arquivo.')
+      if (change.kind === 'untracked') {
+        const { file } = await ordinaryFile(repo.path, change.path)
+        await rm(file)
+      } else if (change.index === 'A' && change.worktree !== '.') {
+        throw new GitError('O arquivo é novo no stage. Retire-o do stage antes de descartar.')
+      } else if (change.worktree !== '.') {
+        await run(['restore', '--worktree', '--', change.path])
+      } else throw new GitError('Não há alterações na pasta de trabalho para descartar.')
+      return
+    }
+    case 'stageAll':
+      if (repo.changes.some(change => change.kind === 'conflict')) throw new GitError('Resolva os conflitos antes de incluir tudo.')
+      await run(['add', '--all']); return
+    case 'unstageAll':
+      if (repo.changes.some(change => change.kind === 'conflict')) throw new GitError('Resolva os conflitos antes de retirar tudo.')
+      await run(repo.head ? ['reset', '--quiet'] : ['rm', '--cached', '-r', '-f', '-q', '.']); return
+    case 'deleteBranch': {
+      const ref = local(action.branch)
+      if (ref.short === repo.branch) throw new GitError('Troque de branch antes de excluir a branch atual.')
+      await run(['branch', action.force ? '-D' : '-d', ref.short]); return
+    }
+    case 'track': {
+      const ref = overview.refs.find(ref => ref.type === 'remote' && ref.short === action.remoteBranch)
+      if (!ref || ref.short.endsWith('/HEAD')) throw new GitError('Branch remota não encontrada.')
+      const name = ref.short.slice(ref.short.indexOf('/') + 1)
+      if (overview.refs.some(item => item.type === 'local' && item.short === name)) throw new GitError('Já existe uma branch local chamada ' + name + '.')
+      await run(['switch', '-c', await validateName(name), '--track', ref.name]); return
+    }
+    case 'tag': {
+      const name = action.name
+      if (typeof name !== 'string' || !name || name.startsWith('-') || name.length > 240) throw new GitError('Nome de tag inválido.')
+      try { await run(['check-ref-format', 'refs/tags/' + name]) } catch { throw new GitError('Nome de tag inválido.') }
+      await run(['tag', '--', name, oid(action.oid)]); return
+    }
+    case 'deleteTag': {
+      const ref = overview.refs.find(ref => ref.type === 'tag' && ref.short === action.name)
+      if (!ref) throw new GitError('Tag não encontrada.')
+      await run(['tag', '-d', ref.short]); return
+    }
+    case 'reset':
+      if (!['soft', 'mixed', 'hard'].includes(action.mode)) throw new GitError('Modo de reset inválido.')
+      if (overview.operation) throw new GitError('Conclua ou aborte a operação em andamento antes do reset.')
+      await run(['reset', '--' + action.mode, oid(action.oid), '--'], 120000); return
+    case 'revert': await run(['revert', '--no-edit', oid(action.oid)], 120000); return
     case 'fetch':
     case 'pull':
     case 'push': {

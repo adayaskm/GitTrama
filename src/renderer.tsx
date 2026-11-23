@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Action, Change, Commit, DiffQuery, MarcoApi, Overview, Recent, Ref, Repository, Result } from './contracts.ts'
 import { CommitGraph } from './graph.tsx'
@@ -34,9 +34,9 @@ function Status({ code }: { code: string }) {
   return <span className={className}>{statusNames[code] ?? code}</span>
 }
 
-function ChangeList({ repo, busy, diff, act, ask }: {
+function ChangeList({ repo, busy, diff, act, ask, lastSubject }: {
   repo: Repository; busy: boolean; diff: (query: DiffQuery) => void;
-  act: (action: Action) => void; ask: (prompt: PromptSpec) => void
+  act: (action: Action) => void; ask: (prompt: PromptSpec) => void; lastSubject: string | null
 }) {
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
@@ -83,38 +83,68 @@ function ChangeList({ repo, busy, diff, act, ask }: {
                   : <>
                     {change.worktree !== '.' && <button className="plain" disabled={busy} onClick={() => act({ type: 'stage', path: change.path })}>Incluir</button>}
                     {change.index !== '.' && <button className="plain" disabled={busy} onClick={() => act({ type: 'unstage', path: change.path })}>Retirar</button>}
+                    {change.worktree !== '.' && !(change.index === 'A' && change.kind === 'tracked') && <button className="plain danger-text" disabled={busy} onClick={() => ask({
+                      title: change.kind === 'untracked' ? 'Excluir arquivo não rastreado' : 'Descartar alterações',
+                      description: change.path + (change.kind === 'untracked' ? ' será apagado do disco.' : ' voltará à versão do stage.') + ' Esta ação não pode ser desfeita.',
+                      build: () => ({ type: 'discard', path: change.path }),
+                    })}>Descartar</button>}
                   </>}</td>
               </tr>
             })}</tbody>
           </table></div> : <div className="no-changes">
             {repo.changes.length ? 'Nenhum arquivo corresponde ao filtro.' : 'A pasta de trabalho está limpa.'}
           </div>}
-          {repo.changes.some(change => change.index !== '.' && change.kind !== 'conflict') &&
-            <div className="changes-heading commit-footer"><button className="primary" disabled={busy}
-              onClick={() => ask({ title: 'Criar commit', label: 'Mensagem do commit', build: message => ({ type: 'commit', message }) })}>Criar commit</button></div>}
+          <div className="changes-heading commit-footer">
+            <div className="filter-row">
+              <button className="secondary" disabled={busy || !repo.changes.some(change => change.worktree !== '.' && change.kind !== 'conflict')}
+                onClick={() => act({ type: 'stageAll' })}>Incluir tudo</button>
+              <button className="secondary" disabled={busy || !repo.changes.some(change => change.index !== '.' && change.kind !== 'conflict')}
+                onClick={() => act({ type: 'unstageAll' })}>Retirar tudo</button>
+            </div>
+            <button className="primary" disabled={busy || !(repo.changes.some(change => change.index !== '.' && change.kind !== 'conflict') || repo.head)}
+              onClick={() => ask({
+                title: 'Criar commit', label: 'Mensagem do commit', multiline: true,
+                option: repo.head ? { label: 'Corrigir o último commit (amend)', initial: lastSubject ?? undefined } : undefined,
+                build: (message, amend) => amend || repo.changes.some(change => change.index !== '.' && change.kind !== 'conflict')
+                  ? { type: 'commit', message, amend } : null,
+              })}>Criar commit</button>
+          </div>
         </>}
     </section>
   </>
 }
 
 type PromptSpec = {
-  title: string; description?: string; label?: string; initial?: string;
-  build: (value: string) => Action | null
+  title: string; description?: string; label?: string; initial?: string; multiline?: boolean;
+  option?: { label: string; initial?: string };
+  build: (value: string, checked: boolean) => Action | null
 }
 
 function Prompt({ spec, close, act }: { spec: PromptSpec; close: () => void; act: (action: Action) => void }) {
   const [value, setValue] = useState(spec.initial ?? '')
-  return <div className="dialog-overlay">
+  const [checked, setChecked] = useState(false)
+  const submit = () => {
+    const action = spec.build(value.trim(), checked)
+    if (!action) return
+    close()
+    act(action)
+  }
+  return <div className="dialog-overlay" onKeyDown={event => { if (event.key === 'Escape') close() }}>
     <form role="dialog" aria-modal="true" aria-label={spec.title} className="prompt" onSubmit={event => {
       event.preventDefault()
-      const action = spec.build(value.trim())
-      if (!action) return
-      close()
-      act(action)
+      submit()
     }}>
       <h2>{spec.title}</h2>
       {spec.description && <p>{spec.description}</p>}
-      {spec.label && <label>{spec.label}<input autoFocus value={value} onChange={event => setValue(event.target.value)} required /></label>}
+      {spec.label && <label>{spec.label}{spec.multiline
+        ? <textarea autoFocus rows={6} value={value} onChange={event => setValue(event.target.value)} required
+          onKeyDown={event => { if (event.key === 'Enter' && event.ctrlKey && value.trim()) { event.preventDefault(); submit() } }} />
+        : <input autoFocus value={value} onChange={event => setValue(event.target.value)} required />}</label>}
+      {spec.option && <label className="check-option"><input type="checkbox" checked={checked} onChange={event => {
+        setChecked(event.target.checked)
+        if (event.target.checked && !value.trim() && spec.option?.initial) setValue(spec.option.initial)
+      }} />{spec.option.label}</label>}
+      {spec.multiline && <small className="hint">Ctrl+Enter confirma.</small>}
       <div><button type="button" className="secondary" onClick={close}>Cancelar</button><button className="primary">Confirmar</button></div>
     </form>
   </div>
@@ -158,8 +188,10 @@ function DiffPanel({ repo, query, choose, close, busy, ask }: {
         title: 'Salvar e marcar como resolvido', description: query.path,
         build: () => ({ type: 'editConflict', path: query.path, expected: content, content: draft }),
       })}>Salvar resolução</button></div>
-    </> : <pre aria-live="polite">{failure || (content === null ? 'Carregando…' : !content ? 'Nenhuma diferença neste contexto.' : content.split('\n').slice(0, 10000).map((line, index) =>
-      <span key={index} className={query.source === 'conflict' ? '' : line.startsWith('+') ? 'diff-added' : line.startsWith('-') ? 'diff-removed' : line.startsWith('@@') ? 'diff-hunk' : ''}>{line || '\u00a0'}</span>))}</pre>}
+    </> : <pre aria-live="polite">{failure || (content === null ? 'Carregando…' : !content ? 'Nenhuma diferença neste contexto.' : ((all: string[], patchStart: number) => all.map((line, index) =>
+      <span key={index} className={query.source === 'conflict' || patchStart < 0 || index < patchStart ? '' : line.startsWith('+') ? 'diff-added' : line.startsWith('-') ? 'diff-removed' : line.startsWith('@@') ? 'diff-hunk' : ''}>{line || '\u00a0'}</span>))(
+      content.split('\n').slice(0, 10000),
+      query.source === 'commit' ? content.split('\n').slice(0, 10000).findIndex(line => line.startsWith('diff --git ')) : 0))}</pre>}
     {query.source === 'conflict' && !editing && <div className="filter-row">
       {(['ours', 'theirs', 'edited'] as const).map(side => <button key={side} className="secondary" disabled={busy} onClick={() =>
         ask({ title: { ours: 'Usar versão atual', theirs: 'Usar outra versão', edited: 'Marcar edição local como resolvida' }[side], description: query.path, build: () => ({ type: 'resolve', path: query.path, side }) })}>
@@ -204,15 +236,25 @@ function BranchControls({ refs, repo, busy, act, ask, preview }: {
           ask({ title: 'Reaplicar commits (rebase)', description: 'Reaplicar os commits da branch atual sobre ' + local.short + '.', build: () => ({ type: 'rebase', branch: local.short }) })}>Rebase</button>
         <button className="plain" disabled={busy || local.short === repo.branch} onClick={() =>
           act({ type: 'worktreeAdd', branch: local.short })}>Nova worktree</button>
+        <button className="plain danger-text" disabled={!canChange || local.short === repo.branch} onClick={() => ask({
+          title: 'Excluir branch', description: 'Excluir a branch ' + local.short + '. Commits que não estão em outra branch ficam inacessíveis se a exclusão for forçada.',
+          option: { label: 'Forçar exclusão mesmo sem merge' },
+          build: (_value, force) => ({ type: 'deleteBranch', branch: local.short, force }),
+        })}>Excluir</button>
       </>}
+      {chosen.type === 'remote' && !chosen.short.endsWith('/HEAD') && <button className="plain" disabled={!canChange}
+        onClick={() => act({ type: 'track', remoteBranch: chosen.short })}>Criar branch local</button>}
+      {chosen.type === 'tag' && <button className="plain danger-text" disabled={busy} onClick={() => ask({
+        title: 'Excluir tag', description: 'Excluir a tag local ' + chosen.short + '.', build: () => ({ type: 'deleteTag', name: chosen.short }),
+      })}>Excluir tag</button>}
     </div>}
   </section>
 }
 
 type View = 'history' | 'changes' | 'worktrees' | 'stash' | 'network' | 'reviews'
 
-function RepositoryView({ repo, busy, refresh, act, ask }: {
-  repo: Repository; busy: boolean; refresh: () => void; act: (action: Action) => void; ask: (spec: PromptSpec) => void
+function RepositoryView({ repo, busy, refresh, act, ask, revision }: {
+  repo: Repository; busy: boolean; refresh: () => void; act: (action: Action) => void; ask: (spec: PromptSpec) => void; revision: number
 }) {
   const [view, setView] = useState<View>('history')
   const [overview, setOverview] = useState<Overview | null>(null)
@@ -239,7 +281,7 @@ function RepositoryView({ repo, busy, refresh, act, ask }: {
     }).catch(() => { if (!stale) setHistoryError('Não foi possível consultar o repositório.') })
       .finally(() => { if (!stale) setLoading(false) })
     return () => { stale = true }
-  }, [repo])
+  }, [repo.path, repo.head, repo.branch, revision])
   async function moreCommits() {
     if (loading) return
     setLoading(true)
@@ -286,11 +328,24 @@ function RepositoryView({ repo, busy, refresh, act, ask }: {
           <CommitGraph commits={commits} refs={overview?.refs ?? []} head={repo.head}
             selected={selected?.oid ?? null} select={commit => { setSelected(commit); setQuery({ source: 'commit', oid: commit.oid }) }}
             more={more} load={() => void moreCommits()} loading={loading} />
-          {selected && <div className="changes-heading"><span className="directory">{selected.author} · {selected.date.slice(0, 10)} · {selected.oid.slice(0, 12)}</span>
+          {selected && <div className="commit-actions"><span className="directory">{selected.author} · {selected.date.slice(0, 10)} · {selected.oid.slice(0, 12)}</span>
+            <div className="filter-row"><button className="plain" disabled={busy || repo.kind === 'bare'} onClick={() =>
+              ask({ title: 'Aplicar commit (cherry-pick)', description: selected.subject, build: () => ({ type: 'cherryPick', oid: selected.oid }) })}>Cherry-pick</button>
             <button className="plain" disabled={busy || repo.kind === 'bare'} onClick={() =>
-              ask({ title: 'Aplicar commit (cherry-pick)', description: selected.subject, build: () => ({ type: 'cherryPick', oid: selected.oid }) })}>Cherry-pick</button></div>}
+              ask({ title: 'Reverter commit', description: 'Criar um novo commit que desfaz: ' + selected.subject, build: () => ({ type: 'revert', oid: selected.oid }) })}>Reverter</button>
+            <button className="plain" disabled={busy} onClick={() =>
+              ask({ title: 'Criar tag', label: 'Nome da tag', description: 'Tag no commit ' + selected.oid.slice(0, 12), build: name => ({ type: 'tag', name, oid: selected.oid }) })}>Tag</button>
+            {(['soft', 'mixed', 'hard'] as const).map(mode => <button key={mode} className={'plain' + (mode === 'hard' ? ' danger-text' : '')}
+              disabled={busy || repo.kind === 'bare' || !repo.branch} onClick={() => ask({
+                title: 'Reset ' + mode, description: {
+                  soft: 'Mover ' + repo.branch + ' para este commit mantendo stage e arquivos.',
+                  mixed: 'Mover ' + repo.branch + ' para este commit, limpar o stage e manter os arquivos.',
+                  hard: 'Mover ' + repo.branch + ' para este commit e APAGAR alterações não commitadas. Esta ação não pode ser desfeita.',
+                }[mode], build: () => ({ type: 'reset', oid: selected.oid, mode }),
+              })}>Reset {mode}</button>)}</div></div>}
         </section>}
-        {view === 'changes' && <ChangeList repo={repo} busy={busy} diff={setQuery} act={act} ask={ask} />}
+        {view === 'changes' && <ChangeList repo={repo} busy={busy} diff={setQuery} act={act} ask={ask}
+          lastSubject={commits.find(commit => commit.oid === repo.head)?.subject ?? null} />}
         {view === 'worktrees' && <section className="changes"><div className="changes-heading"><h2>Worktrees</h2></div>
           <p className="list-note">Para criar uma worktree, selecione uma branch no painel lateral.</p>
           {overview?.worktrees.map(item => <div className="data-row" key={item.path}>
@@ -349,12 +404,43 @@ function App() {
     }
   }
 
+  const [revision, setRevision] = useState(0)
+  const busyRef = useRef(true)
+  busyRef.current = busy || prompt !== null
+  const hasRepo = repo !== null
+
   useEffect(() => {
     window.marco.initial().then(data => {
       setRecent(data.recent)
       apply(data.active, false)
     }).catch(() => setError('Não foi possível iniciar o GitTrama.')).finally(() => setBusy(false))
   }, [])
+
+  useEffect(() => {
+    if (!hasRepo) return
+    let running = false
+    let again: 'files' | 'refs' | null = null
+    const silent = async (kind: 'files' | 'refs') => {
+      if (busyRef.current) return
+      if (running) { again = again === 'refs' ? 'refs' : kind; return }
+      running = true
+      try {
+        const result = await window.marco.refresh()
+        if (result.ok && !busyRef.current) {
+          setRepo(result.value)
+          if (kind === 'refs') setRevision(value => value + 1)
+        }
+      } catch { /* A falha aparece na próxima ação explícita. */ }
+      finally {
+        running = false
+        if (again) { const next = again; again = null; void silent(next) }
+      }
+    }
+    const stop = window.marco.onChanged(kind => void silent(kind))
+    const focus = () => void silent('refs')
+    window.addEventListener('focus', focus)
+    return () => { stop(); window.removeEventListener('focus', focus) }
+  }, [hasRepo])
 
   async function operation(call: () => Promise<Result<Repository> | null>, remember: boolean) {
     setBusy(true)
@@ -373,6 +459,7 @@ function App() {
       if (!result) return
       if (!result.ok) { setError(result.message); return }
       apply({ ok: true, value: result.value.repository }, action.type === 'worktreeOpen')
+      setRevision(value => value + 1)
       if (result.value.message) setError(result.value.message)
     } catch { setError('O GitTrama não conseguiu concluir a operação.') }
     finally { setBusy(false) }
@@ -396,7 +483,8 @@ function App() {
       <header className="topbar"><span>Área de trabalho</span><span className="topbar-separator">/</span><strong>{repo?.name ?? 'Repositórios'}</strong></header>
       <div className="content">
         {error && <div className="alert" role="alert">{error}</div>}
-        {repo ? <RepositoryView key={repo.path} repo={repo} refresh={() => void operation(window.marco.refresh, false)} busy={busy} act={action => void act(action)} ask={setPrompt} />
+        {repo ? <RepositoryView key={repo.path} repo={repo} revision={revision} busy={busy}
+          refresh={() => { setRevision(value => value + 1); void operation(window.marco.refresh, false) }} act={action => void act(action)} ask={setPrompt} />
           : <section className="welcome">
             <div className="welcome-mark" aria-hidden="true"><span /><span /><span /><span /></div>
             <h1>Abra um repositório Git</h1>

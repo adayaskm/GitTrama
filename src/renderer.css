@@ -172,3 +172,11 @@ td:first-child .status { margin-left: 8px; }
   .repo-layout, .repo-layout.with-diff { grid-template-columns: minmax(0, 1fr); }
   .ref-list { max-height: 215px; }
 }
+
+.prompt textarea { display: block; width: 100%; margin-top: 6px; font: inherit; resize: vertical; min-height: 96px; padding: 8px; border-radius: 6px; border: 1px solid #cfc9bb; }
+.prompt .check-option { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-weight: 500; }
+.prompt .check-option input { display: inline; width: auto; margin: 0; }
+.prompt .hint { display: block; margin-top: 6px; color: var(--muted); }
+.danger-text { color: #9a3b26; }
+.commit-actions { display: flex; flex-direction: column; gap: 6px; padding: 10px 16px; border-top: 1px solid #e3ded2; }
+.commit-actions .filter-row { flex-wrap: wrap; }

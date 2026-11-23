@@ -16,5 +16,10 @@ const api: MarcoApi = {
   reviewList: (repo, remote, page) => ipcRenderer.invoke('marco:review-list', repo, remote, page),
   reviewCreate: (repo, remote, draft) => ipcRenderer.invoke('marco:review-create', repo, remote, draft),
   reviewOpen: (repo, remote, number) => ipcRenderer.invoke('marco:review-open', repo, remote, number),
+  onChanged: listener => {
+    const handler = (_event: unknown, kind: unknown) => { if (kind === 'files' || kind === 'refs') listener(kind) }
+    ipcRenderer.on('marco:changed', handler)
+    return () => { ipcRenderer.removeListener('marco:changed', handler) }
+  },
 }
 contextBridge.exposeInMainWorld('marco', api)

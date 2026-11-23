@@ -1,15 +1,18 @@
 # GitTrama — Cliente Git visual para Windows
 
-GitTrama 0.2.0 é o novo nome do Marco. A janela mostra o grafo de commits, as referências e o painel de diff. A aba **Alterações** separa o index da pasta de trabalho.
+GitTrama 0.3.0 é o novo nome do Marco. A janela mostra o grafo de commits, as referências e o painel de diff. A aba **Alterações** separa o index da pasta de trabalho.
 
 ## Abrir
 
-Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.2.0.zip) e abra **GitTrama.exe** na pasta extraída. O app usa a instalação local do Git para Windows e reaproveita os repositórios recentes da instalação anterior do Marco.
+Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.3.0.zip) e abra **GitTrama.exe** na pasta extraída. O app usa a instalação local do Git para Windows e reaproveita os repositórios recentes da instalação anterior do Marco.
 
 ## Operações
 
 - **Histórico e branches.** Grafo paginado com relações entre pais e filhos, branches locais e remotas, tags, diff de commit, troca, criação e renomeação de branches.
-- **Alterações e commits.** Diff da pasta e do index, inclusão e retirada de arquivos do stage e criação de commits.
+- **Alterações e commits.** Diff da pasta e do index, inclusão e retirada de arquivos do stage (um a um ou todos), descarte de alterações com confirmação, commits com mensagem de várias linhas (Ctrl+Enter) e correção do último commit (amend).
+- **Ações no histórico.** O diff do commit mostra autor, data, mensagem completa e resumo de arquivos. A partir de um commit: cherry-pick, reverter, criar tag e reset soft, mixed ou hard.
+- **Branches e tags.** Excluir branch (com opção de forçar), criar branch local a partir de uma branch remota com upstream e excluir tags.
+- **Atualização automática.** A janela se atualiza quando arquivos, o index ou as refs mudam fora do app e quando volta ao foco.
 - **Remotos.** Fetch, pull em fast-forward e push da branch atual para o remoto confirmado na interface.
 - **Integração de commits.** Merge, rebase e cherry-pick, com retomada, cancelamento e resolução por arquivo. O editor interno aceita arquivos UTF-8 regulares.
 - **Stash e worktrees.** Guardar, aplicar, recuperar e remover stash, além de listar, criar, abrir e remover worktrees.
@@ -17,10 +20,13 @@ Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.2.0.zip) e 
 
 ## Desenvolvimento
 
+Se o Node não estiver no PATH, use o Node 24 portátil em `../GitKraken-Research/tools/node-v24.22.3-win-x64`.
+
 ```powershell
 npm.cmd ci
 npm.cmd run check
 npm.cmd test
+node_modules\electron\dist\electron.exe test\desktop-smoke.cjs --repo=C:\caminho\repo-demo
 npm.cmd run build
 npm.cmd start
 ```

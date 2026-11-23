@@ -26,7 +26,7 @@ export type Ref = { name: string; short: string; oid: string; upstream: string |
 export type Commit = { oid: string; parents: string[]; author: string; date: string; subject: string }
 export type Stash = { key: string; oid: string; subject: string }
 export type Worktree = { path: string; branch: string | null; head: string | null; locked: boolean; bare: boolean }
-export type Operation = 'merge' | 'rebase' | 'cherry-pick'
+export type Operation = 'merge' | 'rebase' | 'cherry-pick' | 'revert'
 export type Overview = { refs: Ref[]; remotes: string[]; stashes: Stash[]; worktrees: Worktree[]; operation: Operation | null }
 export type HistoryPage = { commits: Commit[]; more: boolean }
 export type DiffQuery =
@@ -40,7 +40,16 @@ export type Action =
   | { type: 'stage' | 'unstage'; path: string }
   | { type: 'resolve'; path: string; side: 'ours' | 'theirs' | 'edited' }
   | { type: 'editConflict'; path: string; expected: string; content: string }
-  | { type: 'commit' | 'stashSave'; message: string }
+  | { type: 'commit'; message: string; amend?: boolean }
+  | { type: 'stashSave'; message: string }
+  | { type: 'discard'; path: string }
+  | { type: 'stageAll' | 'unstageAll' }
+  | { type: 'deleteBranch'; branch: string; force?: boolean }
+  | { type: 'track'; remoteBranch: string }
+  | { type: 'tag'; name: string; oid: string }
+  | { type: 'deleteTag'; name: string }
+  | { type: 'reset'; oid: string; mode: 'soft' | 'mixed' | 'hard' }
+  | { type: 'revert'; oid: string }
   | { type: 'fetch' | 'pull' | 'push'; remote: string }
   | { type: 'cherryPick'; oid: string }
   | { type: 'operation'; operation: Operation; step: 'continue' | 'skip' | 'abort' }
@@ -72,4 +81,5 @@ export interface MarcoApi {
   reviewList(repo: string, remote: string, page: number): Promise<Result<{ items: Review[]; more: boolean }>>
   reviewCreate(repo: string, remote: string, draft: ReviewDraft): Promise<Result<Review>>
   reviewOpen(repo: string, remote: string, number: number): Promise<Result<boolean>>
+  onChanged(listener: (kind: 'files' | 'refs') => void): () => void
 }
