@@ -1,19 +1,19 @@
 # GitTrama — Cliente Git visual para Windows
 
-GitTrama 0.4.0 é o novo nome do Marco. A janela mostra o grafo de commits, as referências e o painel de diff. A aba **Alterações** separa o index da pasta de trabalho.
+GitTrama 0.5.0 é o novo nome do Marco. A janela mostra o grafo de commits, as referências e o painel de diff. A aba **Alterações** separa o index da pasta de trabalho.
 
 ## Abrir
 
-Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.4.0.zip) e abra **GitTrama.exe** na pasta extraída. O app usa a instalação local do Git para Windows e reaproveita os repositórios recentes da instalação anterior do Marco.
+Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.5.0.zip) e abra **GitTrama.exe** na pasta extraída. O app usa a instalação local do Git para Windows e reaproveita os repositórios recentes da instalação anterior do Marco.
 
 ## Operações
 
 - **Histórico e branches.** Grafo paginado com relações entre pais e filhos, branches locais e remotas, tags, diff de commit, troca, criação e renomeação de branches.
-- **Alterações e commits.** Diff da pasta e do index, inclusão e retirada de arquivos do stage (um a um ou todos) e por trechos: no diff de um arquivo, cada trecho tem os botões Incluir trecho, Descartar trecho ou, no stage, Retirar trecho, descarte de alterações com confirmação, commits com mensagem de várias linhas (Ctrl+Enter) e correção do último commit (amend).
+- **Alterações e commits.** Diff da pasta e do index, inclusão e retirada de arquivos do stage (um a um ou todos) e por trechos: no diff de um arquivo, cada trecho tem os botões Incluir trecho, Descartar trecho ou, no stage, Retirar trecho. Clicando nas linhas + ou − dá para escolher só algumas linhas do trecho, descarte de alterações com confirmação, commits com mensagem de várias linhas (Ctrl+Enter) e correção do último commit (amend).
 - **Ações no histórico.** O diff do commit mostra autor, data, mensagem completa e resumo de arquivos. A partir de um commit: cherry-pick, reverter, criar tag e reset soft, mixed ou hard.
 - **Branches e tags.** Excluir branch (com opção de forçar), criar branch local a partir de uma branch remota com upstream e excluir tags.
 - **Atualização automática.** A janela se atualiza quando arquivos, o index ou as refs mudam fora do app e quando volta ao foco.
-- **Remotos.** Fetch, pull em fast-forward e push da branch atual para o remoto confirmado na interface.
+- **Remotos.** Fetch, pull em fast-forward e push da branch atual para o remoto confirmado na interface. Durante a operação, um painel mostra o progresso do Git e o botão Cancelar encerra o Git e os processos que ele abriu (ssh, https).
 - **Integração de commits.** Merge, rebase e cherry-pick, com retomada, cancelamento e resolução por arquivo. O editor interno aceita arquivos UTF-8 regulares.
 - **Stash e worktrees.** Guardar, aplicar, recuperar e remover stash, além de listar, criar, abrir e remover worktrees.
 - **Revisões.** Listagem paginada, criação e abertura de pull requests no GitHub.com e merge requests no GitLab.com. A comparação usa os commits disponíveis localmente. Para repositórios privados e criação de revisões, conecte um token pessoal compatível com o provedor e com o repositório. O app protege o token no sistema operacional.

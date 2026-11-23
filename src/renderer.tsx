@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Change, Commit, DiffQuery, MarcoApi, Overview, Recent, Ref, Repository, Result } from './contracts.ts'
+import type { Action, Change, Commit, DiffQuery, MarcoApi, Overview, Recent, Ref, RemoteProgress, Repository, Result } from './contracts.ts'
 import { CommitGraph } from './graph.tsx'
 import { Reviews } from './reviews.tsx'
 import { splitPatch } from './patch.ts'
@@ -177,8 +177,17 @@ function DiffPanel({ repo, query, choose, close, busy, ask, act }: {
     && (query.source === 'index' || query.source === 'worktree') ? splitPatch(content) : null
   const colored = (line: string, index: number) => <span key={index} className={line.startsWith('+') ? 'diff-added'
     : line.startsWith('-') ? 'diff-removed' : line.startsWith('@@') ? 'diff-hunk' : ''}>{line || ' '}</span>
-  const hunkAction = (mode: 'stage' | 'unstage' | 'discard', index: number, hunk: string) =>
-    act({ type: 'hunk', path: (query as { path: string }).path, mode, index, hunk })
+  const [picked, setPicked] = useState<Record<number, number[]>>({})
+  useEffect(() => setPicked({}), [content])
+  const toggle = (hunk: number, line: number) => setPicked(current => {
+    const list = current[hunk] ?? []
+    const next = list.includes(line) ? list.filter(item => item !== line) : [...list, line].sort((a, b) => a - b)
+    return { ...current, [hunk]: next }
+  })
+  const hunkAction = (mode: 'stage' | 'unstage' | 'discard', index: number, hunk: string) => {
+    const lines = picked[index]?.length ? picked[index] : undefined
+    act({ type: 'hunk', path: (query as { path: string }).path, mode, index, hunk, lines })
+  }
   return <aside className="diff-pane" aria-label="Inspeção de alterações">
     <div className="changes-heading"><h2>{query.source === 'review' ? 'Diff da revisão' : query.source === 'commit' ? 'Diff do commit' : 'Comparação'}</h2>
       <button className="plain" aria-label="Fechar comparação" onClick={close}>×</button></div>
@@ -199,21 +208,33 @@ function DiffPanel({ repo, query, choose, close, busy, ask, act }: {
       })}>Salvar resolução</button></div>
     </> : hunked ? <div className="hunk-list" aria-live="polite">
       <pre className="hunk-header">{hunked.header.replace(/\n$/, '').split('\n').map((line, index) => <span key={index}>{line}</span>)}</pre>
-      {hunked.hunks.map((hunk, index) => <section className="hunk" key={index + ':' + hunk.slice(0, 80)} aria-label={'Trecho ' + (index + 1)}>
-        <div className="hunk-bar">
-          <span className="directory">Trecho {index + 1} de {hunked.hunks.length}</span>
-          {query.source === 'worktree'
-            ? <>
-              <button className="plain" disabled={busy} onClick={() => hunkAction('stage', index, hunk)}>Incluir trecho</button>
-              <button className="plain danger-text" disabled={busy} onClick={() => ask({
-                title: 'Descartar trecho', description: 'O trecho ' + (index + 1) + ' de ' + query.path + ' voltará à versão do stage. Esta ação não pode ser desfeita.',
-                build: () => ({ type: 'hunk', path: query.path, mode: 'discard', index, hunk }),
-              })}>Descartar trecho</button>
-            </>
-            : <button className="plain" disabled={busy} onClick={() => hunkAction('unstage', index, hunk)}>Retirar trecho</button>}
-        </div>
-        <pre>{hunk.replace(/\n$/, '').split('\n').map(colored)}</pre>
-      </section>)}
+      <p className="hunk-tip">Clique nas linhas + ou − para escolher só algumas.</p>
+      {hunked.hunks.map((hunk, index) => {
+        const count = picked[index]?.length ?? 0
+        const unit = count ? (count === 1 ? '1 linha' : count + ' linhas') : 'trecho'
+        const lines = picked[index]
+        return <section className="hunk" key={index + ':' + hunk.slice(0, 80)} aria-label={'Trecho ' + (index + 1)}>
+          <div className="hunk-bar">
+            <span className="directory">Trecho {index + 1} de {hunked.hunks.length}</span>
+            {count > 0 && <button className="plain" onClick={() => setPicked(current => ({ ...current, [index]: [] }))}>Limpar seleção</button>}
+            {query.source === 'worktree'
+              ? <>
+                <button className="plain" disabled={busy} onClick={() => hunkAction('stage', index, hunk)}>Incluir {unit}</button>
+                <button className="plain danger-text" disabled={busy} onClick={() => ask({
+                  title: 'Descartar ' + unit, description: (count ? 'As linhas escolhidas do trecho ' : 'O trecho ') + (index + 1) + ' de ' + query.path + ' voltarão à versão do stage. Esta ação não pode ser desfeita.',
+                  build: () => ({ type: 'hunk', path: query.path, mode: 'discard', index, hunk, lines: lines?.length ? lines : undefined }),
+                })}>Descartar {unit}</button>
+              </>
+              : <button className="plain" disabled={busy} onClick={() => hunkAction('unstage', index, hunk)}>Retirar {unit}</button>}
+          </div>
+          <pre>{hunk.replace(/\n$/, '').split('\n').map((line, lineIndex) => line.startsWith('+') || line.startsWith('-')
+            ? <span key={lineIndex} role="checkbox" tabIndex={0} aria-checked={!!lines?.includes(lineIndex)}
+              className={(line.startsWith('+') ? 'diff-added' : 'diff-removed') + ' pickable' + (lines?.includes(lineIndex) ? ' picked' : '')}
+              onClick={() => toggle(index, lineIndex)}
+              onKeyDown={event => { if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); toggle(index, lineIndex) } }}>{line}</span>
+            : colored(line, lineIndex))}</pre>
+        </section>
+      })}
     </div> : <pre aria-live="polite">{failure || (content === null ? 'Carregando…' : !content ? 'Nenhuma diferença neste contexto.' : ((all: string[], patchStart: number) => all.map((line, index) =>
       <span key={index} className={query.source === 'conflict' || patchStart < 0 || index < patchStart ? '' : line.startsWith('+') ? 'diff-added' : line.startsWith('-') ? 'diff-removed' : line.startsWith('@@') ? 'diff-hunk' : ''}>{line || '\u00a0'}</span>))(
       content.split('\n').slice(0, 10000),
@@ -431,6 +452,12 @@ function App() {
   }
 
   const [revision, setRevision] = useState(0)
+  const [progress, setProgress] = useState<RemoteProgress | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+  useEffect(() => window.marco.onProgress(value => {
+    setProgress(value)
+    if (!value) setCancelling(false)
+  }), [])
   const busyRef = useRef(true)
   busyRef.current = busy || prompt !== null
   const hasRepo = repo !== null
@@ -508,6 +535,18 @@ function App() {
     <main className="workspace" aria-busy={busy}>
       <header className="topbar"><span>Área de trabalho</span><span className="topbar-separator">/</span><strong>{repo?.name ?? 'Repositórios'}</strong></header>
       <div className="content">
+        {progress && <div className="progress-panel" role="status" aria-live="polite">
+          <div className="progress-text"><strong>{{ fetch: 'Fetch', pull: 'Pull', push: 'Push' }[progress.action]} em andamento</strong>
+            <span className="mono">{progress.line}</span></div>
+          {(() => {
+            const percent = /(\d{1,3})%/.exec(progress.line)?.[1]
+            return <div className={'progress-track' + (percent ? '' : ' indeterminate')}><i style={percent ? { width: Math.min(100, Number(percent)) + '%' } : undefined} /></div>
+          })()}
+          <button className="secondary" disabled={cancelling} onClick={() => {
+            setCancelling(true)
+            void window.marco.cancel().catch(() => setCancelling(false))
+          }}>{cancelling ? 'Cancelando…' : 'Cancelar'}</button>
+        </div>}
         {error && <div className="alert" role="alert">{error}</div>}
         {repo ? <RepositoryView key={repo.path} repo={repo} revision={revision} busy={busy}
           refresh={() => { setRevision(value => value + 1); void operation(window.marco.refresh, false) }} act={action => void act(action)} ask={setPrompt} />

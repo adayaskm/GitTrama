@@ -43,7 +43,7 @@ export type Action =
   | { type: 'commit'; message: string; amend?: boolean }
   | { type: 'stashSave'; message: string }
   | { type: 'discard'; path: string }
-  | { type: 'hunk'; path: string; mode: 'stage' | 'unstage' | 'discard'; index: number; hunk: string }
+  | { type: 'hunk'; path: string; mode: 'stage' | 'unstage' | 'discard'; index: number; hunk: string; lines?: number[] }
   | { type: 'stageAll' | 'unstageAll' }
   | { type: 'deleteBranch'; branch: string; force?: boolean }
   | { type: 'track'; remoteBranch: string }
@@ -57,7 +57,8 @@ export type Action =
   | { type: 'stashApply' | 'stashPop' | 'stashDrop'; oid: string }
   | { type: 'worktreeAdd'; branch: string }
   | { type: 'worktreeOpen' | 'worktreeRemove'; path: string }
-export type ActionResult = { repository: Repository; message?: string }
+export type RemoteProgress = { action: 'fetch' | 'pull' | 'push'; line: string }
+export type ActionResult ={ repository: Repository; message?: string }
 export type Provider = 'github' | 'gitlab'
 export type ReviewRemote = { remote: string; provider: Provider; project: string; connected: boolean }
 export type Review = { number: number; title: string; author: string; head: string; base: string; oid: string | null; baseOid: string | null }
@@ -83,4 +84,6 @@ export interface MarcoApi {
   reviewCreate(repo: string, remote: string, draft: ReviewDraft): Promise<Result<Review>>
   reviewOpen(repo: string, remote: string, number: number): Promise<Result<boolean>>
   onChanged(listener: (kind: 'files' | 'refs') => void): () => void
+  onProgress(listener: (progress: RemoteProgress | null) => void): () => void
+  cancel(): Promise<boolean>
 }

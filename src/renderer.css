@@ -186,3 +186,20 @@ td:first-child .status { margin-left: 8px; }
 .hunk { border-bottom: 1px solid var(--line); }
 .hunk-bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 4px 8px; background: var(--paper); border-bottom: 1px solid var(--line); }
 .hunk-bar .directory { margin-right: auto; }
+.progress-panel { display: grid; grid-template-columns: 1fr auto; gap: 8px 14px; align-items: center; padding: 12px 16px; margin-bottom: 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
+.progress-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.progress-text .mono { font: 12px Consolas, monospace; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.progress-track { grid-column: 1; height: 6px; border-radius: 3px; background: #e6e1d4; overflow: hidden; position: relative; }
+.progress-track i { display: block; height: 100%; background: #2f6b58; transition: width .15s; }
+.progress-track.indeterminate i { position: absolute; width: 35%; animation: progress-slide 1.2s ease-in-out infinite; }
+.progress-panel > button { grid-column: 2; grid-row: 1 / span 2; }
+@keyframes progress-slide { from { left: -35%; } to { left: 100%; } }
+.hunk-tip { margin: 0; padding: 6px 8px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.diff-pane pre > span.pickable { cursor: pointer; padding-left: 16px; position: relative; }
+.diff-pane pre > span.pickable::before { content: ''; position: absolute; left: 3px; top: 50%; width: 8px; height: 8px; margin-top: -5px; border: 1px solid #9a9483; border-radius: 2px; background: #fff; }
+.diff-pane pre > span.pickable.picked::before { background: #2f6b58; border-color: #2f6b58; }
+.diff-pane pre > span.pickable.picked { outline: 1px solid #2f6b58; outline-offset: -1px; }
+.diff-pane pre > span.pickable:focus-visible { outline: 2px solid #c58f2f; outline-offset: -2px; }
+.hunk-bar { flex-wrap: wrap; row-gap: 2px; }
+.hunk-bar .directory { white-space: nowrap; }
+.hunk-bar button { white-space: nowrap; }

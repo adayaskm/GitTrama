@@ -1,6 +1,6 @@
 import { app, autoUpdater, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { watch, type FSWatcher } from 'node:fs'
 import path from 'node:path'
 import type { Action, DiffQuery, Recent, Repository, Result, ReviewDraft } from './contracts.ts'
@@ -28,6 +28,7 @@ let window: BrowserWindow | null = null
 let recent: Recent[] = []
 let active: Repository | null = null
 let queue = Promise.resolve()
+let remoteOperation: AbortController | null = null
 
 function exclusive<T>(job: () => Promise<T>): Promise<T> {
   const result = queue.then(job)
@@ -246,11 +247,42 @@ else {
           return { repository: opened.value }
         }
         const current = await inspectRepository(git, repo.path)
-        const result = await refreshAfterAction(git, current, action, destination)
-        active = result.repository
-        return result
+        const remoteAction = action.type === 'fetch' || action.type === 'pull' || action.type === 'push'
+        const controller = remoteAction ? new AbortController() : null
+        let lastSent = 0
+        let pending: string | null = null
+        let flush: NodeJS.Timeout | null = null
+        const send = (line: string | null) => {
+          if (window && !window.isDestroyed()) window.webContents.send('marco:progress', line === null ? null : { action: action.type, line })
+        }
+        const progress = (line: string) => {
+          pending = line.slice(0, 300)
+          const wait = 120 - (Date.now() - lastSent)
+          if (wait <= 0) { lastSent = Date.now(); send(pending); pending = null }
+          else if (!flush) flush = setTimeout(() => { flush = null; if (pending) { lastSent = Date.now(); send(pending); pending = null } }, wait)
+        }
+        remoteOperation = controller
+        if (remoteAction) send('Iniciando ' + action.type + '…')
+        try {
+          const result = await refreshAfterAction(git, current, action, destination, controller ? { signal: controller.signal, progress } : {})
+          if (controller?.signal.aborted) {
+            const locked = await stat(path.join(result.repository.gitDir, 'index.lock')).then(() => true, () => false)
+            result.message = 'Operação cancelada.' + (locked ? ' O Git deixou o arquivo index.lock; feche outros programas Git e remova-o se o problema persistir.' : '')
+          }
+          active = result.repository
+          return result
+        } finally {
+          remoteOperation = null
+          if (flush) clearTimeout(flush)
+          if (remoteAction) send(null)
+        }
       })
     }))
+    register('marco:cancel', async () => {
+      if (!remoteOperation) return false
+      remoteOperation.abort()
+      return true
+    })
     async function reviewProjects(git: string, repo: Repository) {
       const remotes = (await runGit(git, repo.path, ['remote'])).trim().split(/\r?\n/).filter(remote => remote && !remote.startsWith('-'))
       const targets = await Promise.all(remotes.map(async remote => ({

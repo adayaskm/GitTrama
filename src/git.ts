@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { access, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Change, Repository } from './contracts.ts'
@@ -68,6 +68,72 @@ export function runGit(git: string, cwd: string, args: string[], acceptMissing =
     })
     child.stdin?.on('error', () => {})
     child.stdin?.end(input)
+  })
+}
+
+export type RemoteContext = { signal?: AbortSignal; progress?: (line: string) => void }
+
+function killTree(pid: number | undefined) {
+  if (!pid) return
+  if (process.platform === 'win32') {
+    const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
+    try { spawn(taskkill, ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {}) }
+    catch { /* O processo já terminou. */ }
+  } else {
+    try { process.kill(pid, 'SIGTERM') } catch { /* O processo já terminou. */ }
+  }
+}
+
+// Executa comandos longos (fetch, pull, push) com progresso linha a linha e cancelamento.
+export function runGitStreaming(git: string, cwd: string, args: string[], context: RemoteContext = {}, timeout = 30 * 60 * 1000): Promise<string> {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)))
+  return new Promise((resolve, reject) => {
+    if (context.signal?.aborted) return reject(new GitError('Operação cancelada.'))
+    const child = spawn(git, ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', cwd, ...args], {
+      cwd: path.dirname(git),
+      env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', LC_ALL: 'C' },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    let partial = ''
+    let finished = false
+    let cancelled = false
+    let timedOut = false
+    const finish = (error: GitError | null) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      context.signal?.removeEventListener('abort', abort)
+      if (error) reject(error)
+      else resolve(stdout)
+    }
+    const abort = () => { cancelled = true; killTree(child.pid) }
+    const timer = setTimeout(() => { timedOut = true; killTree(child.pid) }, timeout)
+    context.signal?.addEventListener('abort', abort, { once: true })
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      if (stdout.length < 4 * 1024 * 1024) stdout += chunk
+    })
+    child.stderr.on('data', (chunk: string) => {
+      if (stderr.length < 1024 * 1024) stderr += chunk
+      partial += chunk
+      const pieces = partial.split(/\r\n|\r|\n/)
+      partial = pieces.pop() ?? ''
+      for (const piece of pieces) if (piece.trim()) context.progress?.(piece.trim())
+    })
+    child.on('error', () => finish(new GitError('Não foi possível iniciar o Git.')))
+    child.on('close', code => {
+      if (cancelled) return finish(new GitError('Operação cancelada.'))
+      if (timedOut) return finish(new GitError('O Git não respondeu a tempo.'))
+      if (code === 0) return finish(null)
+      const diagnostic = stderr.split(/\r\n|\r|\n/).map(line => line.trim()).filter(Boolean)
+      finish(new GitError(diagnostic.find(line => /^(fatal|error):/.test(line))
+        || diagnostic.find(line => /rejected|denied|could not/i.test(line))
+        || diagnostic.at(-1) || 'O Git terminou com erro.'))
+    })
   })
 }
 

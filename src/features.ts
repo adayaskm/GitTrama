@@ -2,8 +2,8 @@ import { lstat, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { Action, Commit, DiffQuery, HistoryPage, Overview, Ref, Repository, Stash, Worktree } from './contracts.ts'
-import { GitError, inspectRepository, runGit } from './git.ts'
-import { splitPatch } from './patch.ts'
+import { GitError, inspectRepository, runGit, runGitStreaming, type RemoteContext } from './git.ts'
+import { selectLines, splitPatch } from './patch.ts'
 
 const fullOid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const pageSize = 120
@@ -158,7 +158,7 @@ export async function readDiff(git: string, repo: Repository, query: DiffQuery):
   return output.length > diffLimit ? output.slice(0, diffLimit) + '\n\n[Prévia truncada]\n' : output
 }
 
-export async function executeAction(git: string, repo: Repository, action: Action, destination?: string): Promise<void> {
+export async function executeAction(git: string, repo: Repository, action: Action, destination?: string, context: RemoteContext = {}): Promise<void> {
   const run = (args: string[], timeout = 15000) => runGit(git, repo.path, args, false, undefined, timeout)
   const overview = await readOverview(git, repo)
   const local = (name: string) => {
@@ -226,8 +226,16 @@ export async function executeAction(git: string, repo: Repository, action: Actio
       const patch = splitPatch(diff)
       if (!patch) throw new GitError('Este diff não pode ser dividido em trechos (binário, vazio ou com vários arquivos).')
       if (patch.hunks[action.index] !== action.hunk) throw new GitError('O arquivo mudou desde a prévia. Reabra o diff e tente de novo.')
-      const args = ['apply', '--whitespace=nowarn', ...(action.mode === 'discard' ? [] : ['--cached']), ...(action.mode === 'stage' ? [] : ['--reverse']), '-']
-      try { await runGit(git, repo.path, args, false, patch.header + action.hunk, 30000) }
+      let body = action.hunk
+      if (action.lines !== undefined) {
+        if (!Array.isArray(action.lines) || !action.lines.length || action.lines.length > 100000
+          || !action.lines.every(line => Number.isSafeInteger(line) && line > 0)) throw new GitError('Seleção de linhas inválida.')
+        const partial = selectLines(action.hunk, action.lines, action.mode !== 'stage')
+        if (!partial) throw new GitError('Selecione ao menos uma linha adicionada ou removida.')
+        body = partial
+      }
+      const args = ['apply', '--whitespace=nowarn', '--recount', ...(action.mode === 'discard' ? [] : ['--cached']), ...(action.mode === 'stage' ? [] : ['--reverse']), '-']
+      try { await runGit(git, repo.path, args, false, patch.header + body, 30000) }
       catch (error) {
         throw new GitError('O Git não conseguiu aplicar o trecho: ' + (error instanceof Error ? error.message : 'erro desconhecido'))
       }
@@ -271,14 +279,15 @@ export async function executeAction(git: string, repo: Repository, action: Actio
     case 'pull':
     case 'push': {
       if (!overview.remotes.includes(action.remote) || action.remote.startsWith('-')) throw new GitError('Remoto não encontrado.')
-      if (action.type === 'fetch') await run(['fetch', '--', action.remote], 120000)
+      const remote = (args: string[]) => runGitStreaming(git, repo.path, args, context)
+      if (action.type === 'fetch') await remote(['fetch', '--progress', '--', action.remote])
       else {
         if (!repo.branch) throw new GitError('Selecione uma branch primeiro.')
-        if (action.type === 'push') await run(['push', '--set-upstream', '--', action.remote, 'refs/heads/' + repo.branch], 120000)
+        if (action.type === 'push') await remote(['push', '--progress', '--set-upstream', '--', action.remote, 'refs/heads/' + repo.branch])
         else {
           const ref = local(repo.branch)
           const remoteHead = ref.upstream?.startsWith(action.remote + '/') ? ref.upstream.slice(action.remote.length + 1) : repo.branch
-          await run(['pull', '--ff-only', '--', action.remote, 'refs/heads/' + remoteHead], 120000)
+          await remote(['pull', '--progress', '--ff-only', '--', action.remote, 'refs/heads/' + remoteHead])
         }
       }
       return
@@ -341,9 +350,9 @@ export async function executeAction(git: string, repo: Repository, action: Actio
   }
 }
 
-export async function refreshAfterAction(git: string, repo: Repository, action: Action, destination?: string) {
+export async function refreshAfterAction(git: string, repo: Repository, action: Action, destination?: string, context: RemoteContext = {}) {
   let message: string | undefined
-  try { await executeAction(git, repo, action, destination) }
+  try { await executeAction(git, repo, action, destination, context) }
   catch (error) {
     if (!(error instanceof GitError)) throw error
     message = error.message

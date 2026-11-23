@@ -88,7 +88,31 @@ app.whenReady().then(async () => {
   assert.match(cached, /\+linha 2 NOVA/)
   assert.doesNotMatch(cached, /linha 25 NOVA/)
 
-  console.log('Janela nativa: sandbox, diff com mensagem, ações de commit, watcher, descarte, incluir tudo, commit multilinha e stage por trechos verificados.')
+  // Stage por linha: no trecho restante, escolhe só a linha adicionada.
+  await read(`[...document.querySelectorAll(".hunk .pickable")].find(s => s.textContent === "+linha 25 NOVA").click()`)
+  await waitFor('linha marcada', () => read('document.querySelectorAll(".hunk .pickable.picked").length === 1'))
+  await fs.writeFile(path.join(__dirname, '..', '..', '..', 'work', 'gittrama-0.5-linhas.png'), (await contents.capturePage()).toPNG())
+  assert.notEqual(await button('.hunk-bar button', 'Incluir 1 linha'), 'none')
+  await waitFor('linha no stage', () => /\+linha 25 NOVA/.test(execFileSync('git', ['-C', repo, 'diff', '--cached'], { encoding: 'utf8' })))
+  assert.doesNotMatch(execFileSync('git', ['-C', repo, 'diff', '--cached'], { encoding: 'utf8' }), /^-linha 25$/m)
+
+  // Progresso e cancelamento: remoto ssh simulado que nunca responde.
+  const sleeper = path.join(repo, '..', 'ssh-lento.cjs')
+  await fs.writeFile(sleeper, 'setTimeout(() => {}, 120000)\n')
+  execFileSync('git', ['-C', repo, 'config', 'core.sshCommand', `"${process.execPath.replace(/\\/g, '/')}" "${sleeper.replace(/\\/g, '/')}"`])
+  execFileSync('git', ['-C', repo, 'remote', 'add', 'lento', 'ssh://example.invalid/projeto.git'])
+  await tab('Remotos')
+  await waitFor('remoto lento', () => read('document.querySelector(".repo-center")?.innerText.includes("lento")'))
+  await read(`[...document.querySelectorAll(".data-row")].find(r => r.innerText.includes("lento")).querySelector("button").click()`)
+  await waitFor('painel de progresso', () => read('!!document.querySelector(".progress-panel")'))
+  await fs.writeFile(path.join(__dirname, '..', '..', '..', 'work', 'gittrama-0.5-progresso.png'), (await contents.capturePage()).toPNG())
+  const started = Date.now()
+  await button('.progress-panel button', 'Cancelar')
+  await waitFor('progresso encerrado', () => read('!document.querySelector(".progress-panel")'), 15000)
+  await waitFor('mensagem de cancelamento', () => read('document.querySelector(".alert")?.innerText.includes("cancelada")'))
+  assert.ok(Date.now() - started < 15000)
+
+  console.log('Janela nativa: sandbox, diff com mensagem, ações de commit, watcher, descarte, incluir tudo, commit multilinha stage por trechos e por linha, progresso e cancelamento verificados.')
   app.exit(0)
 }).catch(error => {
   console.error(error.stack || error.message)

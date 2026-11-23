@@ -21,5 +21,17 @@ const api: MarcoApi = {
     ipcRenderer.on('marco:changed', handler)
     return () => { ipcRenderer.removeListener('marco:changed', handler) }
   },
+  onProgress: listener => {
+    const handler = (_event: unknown, value: unknown) => {
+      if (value === null) return listener(null)
+      const item = value as { action?: unknown; line?: unknown }
+      if ((item.action === 'fetch' || item.action === 'pull' || item.action === 'push') && typeof item.line === 'string') {
+        listener({ action: item.action, line: item.line })
+      }
+    }
+    ipcRenderer.on('marco:progress', handler)
+    return () => { ipcRenderer.removeListener('marco:progress', handler) }
+  },
+  cancel: () => ipcRenderer.invoke('marco:cancel'),
 }
 contextBridge.exposeInMainWorld('marco', api)
