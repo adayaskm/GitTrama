@@ -71,7 +71,24 @@ app.whenReady().then(async () => {
   await confirm()
   await waitFor('pasta limpa após commit', () => read('document.querySelector(".no-changes")?.innerText.includes("limpa")'))
 
-  console.log('Janela nativa: sandbox, diff com mensagem, ações de commit, watcher, descarte, incluir tudo e commit multilinha verificados.')
+  // Stage por trechos: dois trechos distantes, inclui só o primeiro pela interface.
+  const { execFileSync } = require('node:child_process')
+  const lines = edit => Array.from({ length: 30 }, (_, i) => edit(i + 1)).join('\n') + '\n'
+  await fs.writeFile(path.join(repo, 'texto.txt'), lines(i => 'linha ' + i))
+  execFileSync('git', ['-C', repo, 'add', 'texto.txt'])
+  execFileSync('git', ['-C', repo, 'commit', '-qm', 'Texto base'])
+  await fs.writeFile(path.join(repo, 'texto.txt'), lines(i => i === 2 || i === 25 ? 'linha ' + i + ' NOVA' : 'linha ' + i))
+  await waitFor('texto.txt na lista', () => read('document.querySelector("tbody")?.innerText.includes("texto.txt")'), 15000)
+  await read(`[...document.querySelectorAll("tbody .file-name")].find(b => b.textContent === "texto.txt").click()`)
+  await waitFor('dois trechos', () => read('document.querySelectorAll(".hunk").length === 2'))
+  await fs.writeFile(path.join(__dirname, '..', '..', '..', 'work', 'gittrama-0.4-trechos.png'), (await contents.capturePage()).toPNG())
+  assert.notEqual(await button('.hunk-bar button', 'Incluir trecho'), 'none')
+  await waitFor('um trecho restante', () => read('document.querySelectorAll(".hunk").length === 1'))
+  const cached = execFileSync('git', ['-C', repo, 'diff', '--cached'], { encoding: 'utf8' })
+  assert.match(cached, /\+linha 2 NOVA/)
+  assert.doesNotMatch(cached, /linha 25 NOVA/)
+
+  console.log('Janela nativa: sandbox, diff com mensagem, ações de commit, watcher, descarte, incluir tudo, commit multilinha e stage por trechos verificados.')
   app.exit(0)
 }).catch(error => {
   console.error(error.stack || error.message)

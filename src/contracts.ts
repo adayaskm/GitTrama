@@ -43,6 +43,7 @@ export type Action =
   | { type: 'commit'; message: string; amend?: boolean }
   | { type: 'stashSave'; message: string }
   | { type: 'discard'; path: string }
+  | { type: 'hunk'; path: string; mode: 'stage' | 'unstage' | 'discard'; index: number; hunk: string }
   | { type: 'stageAll' | 'unstageAll' }
   | { type: 'deleteBranch'; branch: string; force?: boolean }
   | { type: 'track'; remoteBranch: string }

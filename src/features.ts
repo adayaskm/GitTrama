@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { Action, Commit, DiffQuery, HistoryPage, Overview, Ref, Repository, Stash, Worktree } from './contracts.ts'
 import { GitError, inspectRepository, runGit } from './git.ts'
+import { splitPatch } from './patch.ts'
 
 const fullOid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const pageSize = 120
@@ -212,6 +213,24 @@ export async function executeAction(git: string, repo: Repository, action: Actio
       } else if (change.worktree !== '.') {
         await run(['restore', '--worktree', '--', change.path])
       } else throw new GitError('Não há alterações na pasta de trabalho para descartar.')
+      return
+    }
+    case 'hunk': {
+      const change = liveChange(repo, action.path)
+      if (change.kind !== 'tracked') throw new GitError('Trechos estão disponíveis para arquivos rastreados fora de conflito.')
+      if (!['stage', 'unstage', 'discard'].includes(action.mode) || !Number.isSafeInteger(action.index) || action.index < 0
+        || typeof action.hunk !== 'string') throw new GitError('Trecho inválido.')
+      const cached = action.mode === 'unstage'
+      if (cached ? change.index === '.' : change.worktree === '.') throw new GitError('O arquivo não tem alterações nesse contexto.')
+      const diff = await runGit(git, repo.path, ['diff', ...diffArgs, ...(cached ? ['--cached'] : []), '--', ...paths(change)], false, undefined, 30000)
+      const patch = splitPatch(diff)
+      if (!patch) throw new GitError('Este diff não pode ser dividido em trechos (binário, vazio ou com vários arquivos).')
+      if (patch.hunks[action.index] !== action.hunk) throw new GitError('O arquivo mudou desde a prévia. Reabra o diff e tente de novo.')
+      const args = ['apply', '--whitespace=nowarn', ...(action.mode === 'discard' ? [] : ['--cached']), ...(action.mode === 'stage' ? [] : ['--reverse']), '-']
+      try { await runGit(git, repo.path, args, false, patch.header + action.hunk, 30000) }
+      catch (error) {
+        throw new GitError('O Git não conseguiu aplicar o trecho: ' + (error instanceof Error ? error.message : 'erro desconhecido'))
+      }
       return
     }
     case 'stageAll':

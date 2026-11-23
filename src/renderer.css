@@ -180,3 +180,9 @@ td:first-child .status { margin-left: 8px; }
 .danger-text { color: #9a3b26; }
 .commit-actions { display: flex; flex-direction: column; gap: 6px; padding: 10px 16px; border-top: 1px solid #e3ded2; }
 .commit-actions .filter-row { flex-wrap: wrap; }
+.hunk-list { max-height: 64vh; overflow: auto; border-top: 1px solid var(--line); }
+.diff-pane .hunk-list pre { max-height: none; min-height: 0; border-top: 0; }
+.diff-pane .hunk-list .hunk-header { color: var(--muted); }
+.hunk { border-bottom: 1px solid var(--line); }
+.hunk-bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 4px 8px; background: var(--paper); border-bottom: 1px solid var(--line); }
+.hunk-bar .directory { margin-right: auto; }

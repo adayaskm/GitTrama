@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import type { Action, Change, Commit, DiffQuery, MarcoApi, Overview, Recent, Ref, Repository, Result } from './contracts.ts'
 import { CommitGraph } from './graph.tsx'
 import { Reviews } from './reviews.tsx'
+import { splitPatch } from './patch.ts'
 import './renderer.css'
 
 declare global {
@@ -150,9 +151,9 @@ function Prompt({ spec, close, act }: { spec: PromptSpec; close: () => void; act
   </div>
 }
 
-function DiffPanel({ repo, query, choose, close, busy, ask }: {
+function DiffPanel({ repo, query, choose, close, busy, ask, act }: {
   repo: Repository; query: DiffQuery; choose: (query: DiffQuery) => void; close: () => void;
-  busy: boolean; ask: (spec: PromptSpec) => void
+  busy: boolean; ask: (spec: PromptSpec) => void; act: (action: Action) => void
 }) {
   const [content, setContent] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
@@ -170,6 +171,14 @@ function DiffPanel({ repo, query, choose, close, busy, ask }: {
   }, [repo, query])
   const commitDiff = query.source === 'commit' || query.source === 'review'
   const editing = query.source === 'conflict' && query.side === 'working'
+  const fileChange = query.source === 'index' || query.source === 'worktree'
+    ? repo.changes.find(change => change.path === query.path) : undefined
+  const hunked = fileChange?.kind === 'tracked' && content && !failure && !content.endsWith('[Prévia truncada]\n')
+    && (query.source === 'index' || query.source === 'worktree') ? splitPatch(content) : null
+  const colored = (line: string, index: number) => <span key={index} className={line.startsWith('+') ? 'diff-added'
+    : line.startsWith('-') ? 'diff-removed' : line.startsWith('@@') ? 'diff-hunk' : ''}>{line || ' '}</span>
+  const hunkAction = (mode: 'stage' | 'unstage' | 'discard', index: number, hunk: string) =>
+    act({ type: 'hunk', path: (query as { path: string }).path, mode, index, hunk })
   return <aside className="diff-pane" aria-label="Inspeção de alterações">
     <div className="changes-heading"><h2>{query.source === 'review' ? 'Diff da revisão' : query.source === 'commit' ? 'Diff do commit' : 'Comparação'}</h2>
       <button className="plain" aria-label="Fechar comparação" onClick={close}>×</button></div>
@@ -188,7 +197,24 @@ function DiffPanel({ repo, query, choose, close, busy, ask }: {
         title: 'Salvar e marcar como resolvido', description: query.path,
         build: () => ({ type: 'editConflict', path: query.path, expected: content, content: draft }),
       })}>Salvar resolução</button></div>
-    </> : <pre aria-live="polite">{failure || (content === null ? 'Carregando…' : !content ? 'Nenhuma diferença neste contexto.' : ((all: string[], patchStart: number) => all.map((line, index) =>
+    </> : hunked ? <div className="hunk-list" aria-live="polite">
+      <pre className="hunk-header">{hunked.header.replace(/\n$/, '').split('\n').map((line, index) => <span key={index}>{line}</span>)}</pre>
+      {hunked.hunks.map((hunk, index) => <section className="hunk" key={index + ':' + hunk.slice(0, 80)} aria-label={'Trecho ' + (index + 1)}>
+        <div className="hunk-bar">
+          <span className="directory">Trecho {index + 1} de {hunked.hunks.length}</span>
+          {query.source === 'worktree'
+            ? <>
+              <button className="plain" disabled={busy} onClick={() => hunkAction('stage', index, hunk)}>Incluir trecho</button>
+              <button className="plain danger-text" disabled={busy} onClick={() => ask({
+                title: 'Descartar trecho', description: 'O trecho ' + (index + 1) + ' de ' + query.path + ' voltará à versão do stage. Esta ação não pode ser desfeita.',
+                build: () => ({ type: 'hunk', path: query.path, mode: 'discard', index, hunk }),
+              })}>Descartar trecho</button>
+            </>
+            : <button className="plain" disabled={busy} onClick={() => hunkAction('unstage', index, hunk)}>Retirar trecho</button>}
+        </div>
+        <pre>{hunk.replace(/\n$/, '').split('\n').map(colored)}</pre>
+      </section>)}
+    </div> : <pre aria-live="polite">{failure || (content === null ? 'Carregando…' : !content ? 'Nenhuma diferença neste contexto.' : ((all: string[], patchStart: number) => all.map((line, index) =>
       <span key={index} className={query.source === 'conflict' || patchStart < 0 || index < patchStart ? '' : line.startsWith('+') ? 'diff-added' : line.startsWith('-') ? 'diff-removed' : line.startsWith('@@') ? 'diff-hunk' : ''}>{line || '\u00a0'}</span>))(
       content.split('\n').slice(0, 10000),
       query.source === 'commit' ? content.split('\n').slice(0, 10000).findIndex(line => line.startsWith('diff --git ')) : 0))}</pre>}
@@ -378,7 +404,7 @@ function RepositoryView({ repo, busy, refresh, act, ask, revision }: {
           </div>)}</section>}
         {view === 'reviews' && <Reviews repo={repo} preview={setQuery} />}
       </div>
-      {query ? <DiffPanel repo={repo} query={query} choose={setQuery} close={dismiss} busy={busy} ask={ask} />
+      {query ? <DiffPanel repo={repo} query={query} choose={setQuery} close={dismiss} busy={busy} ask={ask} act={act} />
         : <BranchControls refs={overview?.refs ?? []} repo={repo} busy={busy} act={act} ask={ask} preview={preview} />}
     </div>
   </>
