@@ -4,7 +4,9 @@ GitTrama 0.6.0 é um cliente Git visual com grafo de commits, abas de repositór
 
 ## Abrir
 
-Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.6.0.zip) e abra **GitTrama.exe** na pasta extraída. O app usa a instalação local do Git para Windows e reaproveita os repositórios recentes das versões anteriores (inclusive do Marco).
+Baixe o **GitTrama-Windows-x64-0.6.0.zip** na [página de Releases](https://github.com/adayaskm/GitTrama/releases/latest), extraia tudo e abra **GitTrama.exe** na pasta extraída. O app precisa do [Git para Windows](https://git-scm.com/download/win) instalado.
+
+O executável não tem assinatura digital: se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e depois em **Executar assim mesmo**.
 
 ## Interface
 
@@ -45,7 +47,7 @@ Extraia todo o [GitTrama para Windows x64](../GitTrama-Windows-x64-0.6.0.zip) e 
 
 ## Desenvolvimento
 
-Se o Node não estiver no PATH, use o Node 24 portátil em `../GitKraken-Research/tools/node-v24.22.3-win-x64`.
+Requer [Node.js 24](https://nodejs.org/) ou mais novo.
 
 ```powershell
 npm.cmd ci
