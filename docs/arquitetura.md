@@ -32,7 +32,9 @@ GitTrama é um app Electron com interface em React. Todo acesso ao disco e ao Gi
 - **Repositório ativo:** as consultas recebem o caminho do repositório e só rodam se ele for o repositório aberto (`forActive`), evitando que a interface aponte o Git para uma pasta arbitrária.
 - **Fila exclusiva:** `exclusive()` serializa os jobs Git para não haver dois comandos concorrentes no mesmo repositório.
 - **Pastas confiáveis:** quando o Git recusa uma pasta por "dubious ownership", só essa pasta pode ser liberada (`marco:trust`). A lista fica em `trusted.json` nos dados do app e é passada por `-c safe.directory=` em cada comando, sem tocar na configuração global do Git.
-- **Tokens:** guardados com `safeStorage` (DPAPI no Windows). O renderer nunca recebe o token.
+- **Tokens:** guardados com `safeStorage` (DPAPI no Windows). O renderer nunca recebe o token. As chamadas à API vão só para `api.github.com` e `gitlab.com`, com `redirect: 'error'`.
+- **Programas definidos pelo repositório:** diff, blame, histórico de arquivo e busca por conteúdo usam `--no-ext-diff --no-textconv`, então conversores e diff externo da config do repositório não são executados (teste em `test/security.test.ts`). `core.fsmonitor` fica desligado. Hooks do Git continuam valendo, como em qualquer cliente: não abra pastas de repositório de origem desconhecida.
+- **Executável endurecido:** o empacotamento desliga os fusíveis do Electron `RunAsNode`, `EnableNodeOptionsEnvironmentVariable` e `EnableNodeCliInspectArguments` (o `GitTrama.exe` não roda scripts como Node nem aceita depurador externo), liga `EnableCookieEncryption` e remove o `default_app.asar`.
 
 ## Execução do Git (`src/git.ts`)
 

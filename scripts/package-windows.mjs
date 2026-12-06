@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { FuseV1Options, FuseVersion, flipFuses, getCurrentFuseWire } from '@electron/fuses'
 
 const run = promisify(execFile)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -19,6 +20,23 @@ try {
   await access(path.join(root, main))
   await cp(runtime, directory, { recursive: true })
   await rename(path.join(directory, 'electron.exe'), path.join(directory, 'GitTrama.exe'))
+  // Endurecimento do executável: sem modo Node (ELECTRON_RUN_AS_NODE), sem NODE_OPTIONS e sem --inspect,
+  // para que o GitTrama.exe não sirva para rodar scripts arbitrários nem receba um depurador por fora.
+  const exe = path.join(directory, 'GitTrama.exe')
+  const fuses = {
+    [FuseV1Options.RunAsNode]: false,
+    [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
+    [FuseV1Options.EnableNodeCliInspectArguments]: false,
+    [FuseV1Options.EnableCookieEncryption]: true,
+    [FuseV1Options.GrantFileProtocolExtraPrivileges]: false,
+  }
+  await flipFuses(exe, { version: FuseVersion.V1, ...fuses })
+  const wire = await getCurrentFuseWire(exe)
+  for (const [fuse, enabled] of Object.entries(fuses)) {
+    if ((wire[fuse] === 49) !== enabled) throw new Error('Fusível do Electron não aplicado: ' + FuseV1Options[fuse])
+  }
+  // O app padrão do Electron não é usado pelo GitTrama.
+  await rm(path.join(directory, 'resources', 'default_app.asar'), { force: true })
   const payload = path.join(directory, 'resources', 'app')
   await mkdir(payload, { recursive: true })
   await cp(path.join(root, 'dist'), path.join(payload, 'dist'), { recursive: true })

@@ -50,7 +50,7 @@ export async function listFiles(git: string, repo: Repository): Promise<string[]
 
 export async function fileLog(git: string, repo: Repository, file: unknown): Promise<Commit[]> {
   const name = trackedPath(repo, file)
-  const value = await runGit(git, repo.path, ['log', '-z', '--follow', '--max-count=500', '--no-show-signature', logFormat, '--', name], false, undefined, 45000)
+  const value = await runGit(git, repo.path, ['log', '-z', '--follow', '--max-count=500', '--no-show-signature', '--no-textconv', '--no-ext-diff', logFormat, '--', name], false, undefined, 45000)
   return parseLog(value)
 }
 
@@ -69,7 +69,7 @@ export async function pathAtCommit(git: string, repo: Repository, file: unknown,
 export async function blame(git: string, repo: Repository, file: unknown, revision: unknown): Promise<BlameLine[]> {
   const name = trackedPath(repo, file)
   if (revision !== null && (typeof revision !== 'string' || !fullOid.test(revision))) throw new GitError('Commit inválido.')
-  const value = await runGit(git, repo.path, ['blame', '--porcelain', ...(revision ? [revision] : []), '--', name], false, undefined, 60000)
+  const value = await runGit(git, repo.path, ['blame', '--porcelain', '--no-textconv', ...(revision ? [revision] : []), '--', name], false, undefined, 60000)
   const lines: BlameLine[] = []
   const info = new Map<string, { author: string; date: string; summary: string }>()
   const rows = value.split('\n')
@@ -101,7 +101,8 @@ export async function blame(git: string, repo: Repository, file: unknown, revisi
 export async function searchCommits(git: string, repo: Repository, query: unknown, mode: unknown): Promise<Commit[]> {
   if (typeof query !== 'string' || !query.trim() || query.length > 500 || query.includes('\0')) throw new GitError('Digite o que procurar.')
   const text = query.trim()
-  const args = ['log', '-z', '--all', '--max-count=300', '--no-show-signature', logFormat]
+  // --no-textconv/--no-ext-diff: a busca por conteúdo não executa conversores definidos na config do repositório.
+  const args = ['log', '-z', '--all', '--max-count=300', '--no-show-signature', '--no-textconv', '--no-ext-diff', logFormat]
   switch (mode as SearchMode) {
     case 'message': args.push('--regexp-ignore-case', '--fixed-strings', '--grep=' + text); break
     case 'author': args.push('--regexp-ignore-case', '--fixed-strings', '--author=' + text); break
