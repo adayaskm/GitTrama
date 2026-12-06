@@ -98,6 +98,14 @@ O painel de detalhes mostra o diff em modo **Unificado** ou **Lado a lado** (a e
 
 Linguagens com cores: JavaScript/TypeScript, Python, C/C++, C#, Java, Go, Rust, shell, PowerShell, CSS, JSON, INI/TOML, SQL e HTML/XML.
 
+## Trocar de branch
+
+Duplo clique numa branch da barra lateral, ou botão direito → **Checkout**. Numa branch remota (`origin/…`), o app troca para a branch local de mesmo nome ou cria uma que acompanha a remota.
+
+Se você tem alterações sem commit em arquivos que a outra branch também muda, o Git não deixa trocar, para não perder o seu trabalho. O app explica quais arquivos bloqueiam e oferece **Guardar no stash e trocar**: as alterações vão para o stash com uma descrição como "alterações de X antes de trocar para Y", e a troca acontece. Para trazê-las de volta, use **Aplicar** ou **Pop** na visão Stash (na branch que quiser). Se preferir, cancele e faça commit ou descarte antes.
+
+Em repositórios grandes (por exemplo, projetos de jogo com muitos assets binários), a troca pode levar alguns minutos; o app espera até 5 minutos.
+
 ## Branches: merge, rebase e arrastar
 
 Merge e rebase **sempre alteram a branch atual**. Há três formas:

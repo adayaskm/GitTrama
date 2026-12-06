@@ -5,6 +5,29 @@ import type { Change, Repository } from './contracts.ts'
 
 export class GitError extends Error {
   untrusted?: string
+  dirty?: boolean
+}
+
+// "Your local changes ... would be overwritten" / "untracked working tree files would be overwritten":
+// explica em português, cita os arquivos e marca o erro para a interface oferecer stash.
+function overwriteError(text: string) {
+  const lines = text.split(/\r?\n/)
+  const start = lines.findIndex(line => /would be (overwritten|removed) by/i.test(line))
+  if (start < 0) return null
+  const files: string[] = []
+  for (const line of lines.slice(start + 1)) {
+    if (!/^\s/.test(line) || !line.trim()) break
+    files.push(line.trim())
+  }
+  const untracked = /untracked working tree files/i.test(lines[start])
+  const count = files.length || 1
+  const shown = files.slice(0, 3).join(', ') + (files.length > 3 ? ' e mais ' + (files.length - 3) : '')
+  const error = new GitError((untracked
+    ? count + (count === 1 ? ' arquivo não rastreado seria sobrescrito' : ' arquivos não rastreados seriam sobrescritos')
+    : 'Suas alterações em ' + count + (count === 1 ? ' arquivo seriam perdidas' : ' arquivos seriam perdidas'))
+    + (shown ? ' (' + shown + ')' : '') + '. Faça commit, guarde em stash ou descarte essas alterações antes.')
+  error.dirty = true
+  return error
 }
 
 // Pastas que o usuário liberou no GitTrama apesar de pertencerem a outro usuário do Windows.
@@ -83,6 +106,8 @@ export function runGit(git: string, cwd: string, args: string[], acceptMissing =
       if (conflicts) {
         return reject(new GitError('Conflitos em ' + conflicts + (conflicts === 1 ? ' arquivo' : ' arquivos') + '. Resolva em Alterações e use Continuar, ou Abortar.'))
       }
+      const overwrite = overwriteError(stderr + '\n' + String(stdout))
+      if (overwrite) return reject(overwrite)
       const diagnostic = (stderr.trim() || String(stdout).trim()).split(/\r?\n/)
       reject(new GitError(diagnostic.find(line => /^(fatal|error):/.test(line))
         || diagnostic[0] || 'Não foi possível consultar o Git.'))

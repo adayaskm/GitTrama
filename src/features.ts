@@ -193,8 +193,36 @@ export async function executeAction(git: string, repo: Repository, action: Actio
   if (repo.kind === 'bare' && action.type !== 'fetch' && action.type !== 'worktreeAdd' && action.type !== 'worktreeRemove') {
     throw new GitError('Esta operação precisa de uma pasta de trabalho.')
   }
+  // Trocar de branch pode levar bastante tempo em repositórios grandes (ex.: assets binários).
+  // Com stash, guarda as alterações antes; se a troca falhar, devolve-as à pasta.
+  const switching = async (args: string[], target: string, stashFirst: unknown) => {
+    if (stashFirst !== true) { await run(args, 300000); return }
+    const label = 'GitTrama: alterações de ' + (repo.branch ?? 'HEAD') + ' antes de trocar para ' + target
+    const top = async () => (await runGit(git, repo.path, ['rev-parse', '-q', '--verify', 'refs/stash'], true)).trim()
+    let saved = 0
+    const save = async (extra: string[]) => {
+      const before = await top()
+      await run(['stash', 'push', ...extra, '-m', label], 300000)
+      if (await top() !== before) saved++
+    }
+    try {
+      await save([])
+      try { await run(args, 300000) }
+      catch (error) {
+        if (!(error instanceof GitError && error.dirty)) throw error
+        await save(['--include-untracked'])
+        await run(args, 300000)
+      }
+    } catch (error) {
+      for (; saved > 0; saved--) await run(['stash', 'pop', '--index'], 300000).catch(() => {})
+      throw error
+    }
+  }
   switch (action.type) {
-    case 'switch': await run(['switch', '--no-guess', local(action.branch).short]); return
+    case 'switch': {
+      const target = local(action.branch).short
+      await switching(['switch', '--no-guess', target], target, action.stash); return
+    }
     case 'create': await run(['switch', '-c', await validateName(action.branch)]); return
     case 'rename': await run(['branch', '-m', local(action.from).short, await validateName(action.to)]); return
     case 'stage': {
@@ -266,7 +294,7 @@ export async function executeAction(git: string, repo: Repository, action: Actio
       if (!ref || ref.short.endsWith('/HEAD')) throw new GitError('Branch remota não encontrada.')
       const name = ref.short.slice(ref.short.indexOf('/') + 1)
       if (overview.refs.some(item => item.type === 'local' && item.short === name)) throw new GitError('Já existe uma branch local chamada ' + name + '.')
-      await run(['switch', '-c', await validateName(name), '--track', ref.name]); return
+      await switching(['switch', '-c', await validateName(name), '--track', ref.name], name, action.stash); return
     }
     case 'tag': {
       const name = action.name
@@ -410,11 +438,13 @@ export async function executeAction(git: string, repo: Repository, action: Actio
 
 export async function refreshAfterAction(git: string, repo: Repository, action: Action, destination?: string, context: RemoteContext = {}) {
   let message: string | undefined
+  let dirty: boolean | undefined
   try { await executeAction(git, repo, action, destination, context) }
   catch (error) {
     if (!(error instanceof GitError)) throw error
     message = error.message
+    dirty = error.dirty
   }
   const repository = await inspectRepository(git, repo.path)
-  return { repository, message }
+  return dirty ? { repository, message, dirty } : { repository, message }
 }

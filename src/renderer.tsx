@@ -167,12 +167,21 @@ function RefSidebar({ refs, repo, busy, act, ask, show, overview, go, menu }: {
       <span className="chevron">{closed[key] ? '▸' : '▾'}</span><Icon name={icon} size={14} />{title}<span className="count">{items.length}</span>
     </button>
     {!closed[key] && items.map(ref => <button key={ref.name} className={'ref-item' + (ref.type === 'local' && ref.short === repo.branch ? ' current' : '')}
-      aria-pressed={target === ref.name} title={ref.name + (ref.type === 'local' ? '\nDuplo clique troca de branch; arraste para um commit para merge/rebase.' : '') + '\nBotão direito: mais ações.'}
+      aria-pressed={target === ref.name} title={ref.name + (ref.type === 'local' ? '\nDuplo clique troca de branch; arraste para um commit para merge/rebase.' : ref.type === 'remote' ? '\nDuplo clique faz checkout.' : '') + '\nBotão direito: mais ações.'}
       draggable={ref.type === 'local'}
       onDragStart={ref.type === 'local' ? event => { event.dataTransfer.setData(branchMime, ref.short); event.dataTransfer.effectAllowed = 'move' } : undefined}
       onClick={() => { setTarget(ref.name); show(ref.oid) }}
       onContextMenu={event => { event.preventDefault(); setTarget(ref.name); menu(ref, event.clientX, event.clientY) }}
-      onDoubleClick={() => { if (ref.type === 'local' && ref.short !== repo.branch && canChange) void act({ type: 'switch', branch: ref.short }) }}>
+      onDoubleClick={() => {
+        if (!canChange) return
+        if (ref.type === 'local' && ref.short !== repo.branch) void act({ type: 'switch', branch: ref.short })
+        else if (ref.type === 'remote' && !ref.short.endsWith('/HEAD')) {
+          // Branch remota: troca para a local de mesmo nome ou cria uma que acompanha a remota.
+          const name = ref.short.slice(ref.short.indexOf('/') + 1)
+          if (name === repo.branch) return
+          void act(refs.some(item => item.type === 'local' && item.short === name) ? { type: 'switch', branch: name } : { type: 'track', remoteBranch: ref.short })
+        }
+      }}>
       {ref.type === 'local' && ref.short === repo.branch && <span className="current-dot" aria-label="atual" />}
       <span className="ref-name">{ref.short}</span>
       {ref.type === 'local' && ref.short === repo.branch && repo.upstream && <small>↑{repo.ahead} ↓{repo.behind}</small>}
@@ -713,7 +722,18 @@ function App() {
       if (!result.ok) { setError(result.message); return false }
       apply({ ok: true, value: result.value.repository }, action.type === 'worktreeOpen')
       setRevision(value => value + 1)
+      if (result.value.dirty && (action.type === 'switch' || action.type === 'track') && !action.stash) {
+        // A troca parou por causa de alterações locais: oferece guardá-las no stash e trocar.
+        const target = action.type === 'switch' ? action.branch : action.remoteBranch.slice(action.remoteBranch.indexOf('/') + 1)
+        setPrompt({
+          title: 'Não foi possível trocar para ' + target,
+          description: result.value.message + ' Você pode guardar as alterações no stash e trocar agora; elas ficam na visão Stash para aplicar depois.',
+          choices: [{ label: 'Guardar no stash e trocar', action: { ...action, stash: true } }],
+        })
+        return false
+      }
       if (result.value.message) setNotice(result.value.message)
+      else if ((action.type === 'switch' || action.type === 'track') && action.stash) setNotice('Alterações guardadas no stash. Para trazê-las de volta, use Aplicar na visão Stash.')
       return true
     } catch { setError('O GitTrama não conseguiu concluir a operação.'); return false }
     finally { setBusy(false) }

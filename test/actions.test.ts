@@ -89,6 +89,28 @@ test('descartar, incluir tudo, amend, tags, branches remotas, revert e reset', a
     await assert.rejects(act({ type: 'deleteBranch', branch: 'solta' }))
     await act({ type: 'deleteBranch', branch: 'solta', force: true })
 
+    // Troca bloqueada por alterações locais: erro marcado como dirty; com stash, troca e guarda.
+    const original = await read('a.txt')
+    await act({ type: 'create', branch: 'outra' })
+    await write('a.txt', 'da outra\n')
+    await act({ type: 'stage', path: 'a.txt' })
+    await act({ type: 'commit', message: 'Muda a.txt na outra' })
+    await act({ type: 'switch', branch: 'main' })
+    await write('a.txt', 'local sem commit\n')
+    await assert.rejects(act({ type: 'switch', branch: 'outra' }), (error: Error & { dirty?: boolean }) =>
+      error.dirty === true && /a\.txt/.test(error.message) && /stash/.test(error.message))
+    await act({ type: 'switch', branch: 'outra', stash: true })
+    assert.equal((await snapshot()).branch, 'outra')
+    assert.equal(await read('a.txt'), 'da outra\n')
+    const stashed = (await readOverview(git, await snapshot())).stashes
+    assert.equal(stashed.length, 1)
+    assert.match(stashed[0].subject, /antes de trocar para outra/)
+    await act({ type: 'switch', branch: 'main' })
+    await act({ type: 'stashPop', oid: stashed[0].oid })
+    assert.equal(await read('a.txt'), 'local sem commit\n')
+    await write('a.txt', original)
+    await act({ type: 'deleteBranch', branch: 'outra', force: true })
+
     await run(base, 'init', '--bare', '-q', server)
     await run(repo, 'remote', 'add', 'origin', server)
     await act({ type: 'create', branch: 'remota' })

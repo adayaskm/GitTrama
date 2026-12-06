@@ -41,7 +41,8 @@ export type DiffQuery =
   | { source: 'review'; remote: string; oid: string; base: string; baseOid: string | null }
   | { source: 'conflict'; path: string; side: 'base' | 'ours' | 'theirs' | 'working' }
 export type Action =
-  | { type: 'switch' | 'create' | 'merge' | 'rebase'; branch: string }
+  | { type: 'switch'; branch: string; stash?: boolean }
+  | { type: 'create' | 'merge' | 'rebase'; branch: string }
   | { type: 'rename'; from: string; to: string }
   | { type: 'stage' | 'unstage'; path: string }
   | { type: 'resolve'; path: string; side: 'ours' | 'theirs' | 'edited' }
@@ -52,7 +53,7 @@ export type Action =
   | { type: 'hunk'; path: string; mode: 'stage' | 'unstage' | 'discard'; index: number; hunk: string; lines?: number[] }
   | { type: 'stageAll' | 'unstageAll' | 'optimize' }
   | { type: 'deleteBranch'; branch: string; force?: boolean }
-  | { type: 'track'; remoteBranch: string }
+  | { type: 'track'; remoteBranch: string; stash?: boolean }
   | { type: 'tag'; name: string; oid: string }
   | { type: 'branchAt'; branch: string; oid: string }
   | { type: 'deleteRemoteBranch'; remoteBranch: string }
@@ -67,7 +68,8 @@ export type Action =
   | { type: 'worktreeAdd'; branch: string }
   | { type: 'worktreeOpen' | 'worktreeRemove'; path: string }
 export type RemoteProgress = { action: 'fetch' | 'pull' | 'push' | 'clone'; line: string }
-export type ActionResult ={ repository: Repository; message?: string }
+// dirty: a ação parou porque alterações locais seriam sobrescritas.
+export type ActionResult ={ repository: Repository; message?: string; dirty?: boolean }
 export type Provider = 'github' | 'gitlab'
 export type ReviewRemote = { remote: string; provider: Provider; project: string; connected: boolean }
 export type Review = { number: number; title: string; author: string; head: string; base: string; oid: string | null; baseOid: string | null }
