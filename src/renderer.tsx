@@ -10,6 +10,7 @@ import { Avatar, Icon, Prompt, type PromptSpec } from './ui/common.tsx'
 import { DiffView, type DiffMode } from './ui/diff.tsx'
 import { FilesView } from './ui/files.tsx'
 import { MergeEditor } from './ui/merge.tsx'
+import { ContextMenu, Splitter, usePaneSize, type MenuItem, type MenuState } from './ui/menu.tsx'
 import { CloneDialog, CommandPalette, type Command } from './ui/palette.tsx'
 import { RebaseDialog } from './ui/rebase.tsx'
 import './renderer.css'
@@ -149,8 +150,9 @@ function ChangesView({ repo, busy, act, ask, query, open, lastSubject, history }
   </div>
 }
 
-function RefSidebar({ refs, repo, busy, act, ask, show, overview, go }: {
-  refs: Ref[]; repo: Repository; busy: boolean; act: Act; ask: Ask; show: (oid: string) => void; overview: Overview | null; go: (view: View) => void
+function RefSidebar({ refs, repo, busy, act, ask, show, overview, go, menu }: {
+  refs: Ref[]; repo: Repository; busy: boolean; act: Act; ask: Ask; show: (oid: string) => void; overview: Overview | null; go: (view: View) => void;
+  menu: (ref: Ref, x: number, y: number) => void
 }) {
   const [filter, setFilter] = useState('')
   const [target, setTarget] = useState('')
@@ -165,10 +167,11 @@ function RefSidebar({ refs, repo, busy, act, ask, show, overview, go }: {
       <span className="chevron">{closed[key] ? '▸' : '▾'}</span><Icon name={icon} size={14} />{title}<span className="count">{items.length}</span>
     </button>
     {!closed[key] && items.map(ref => <button key={ref.name} className={'ref-item' + (ref.type === 'local' && ref.short === repo.branch ? ' current' : '')}
-      aria-pressed={target === ref.name} title={ref.name + (ref.type === 'local' ? '\nDuplo clique troca de branch; arraste para um commit para merge/rebase.' : '')}
+      aria-pressed={target === ref.name} title={ref.name + (ref.type === 'local' ? '\nDuplo clique troca de branch; arraste para um commit para merge/rebase.' : '') + '\nBotão direito: mais ações.'}
       draggable={ref.type === 'local'}
       onDragStart={ref.type === 'local' ? event => { event.dataTransfer.setData(branchMime, ref.short); event.dataTransfer.effectAllowed = 'move' } : undefined}
       onClick={() => { setTarget(ref.name); show(ref.oid) }}
+      onContextMenu={event => { event.preventDefault(); setTarget(ref.name); menu(ref, event.clientX, event.clientY) }}
       onDoubleClick={() => { if (ref.type === 'local' && ref.short !== repo.branch && canChange) void act({ type: 'switch', branch: ref.short }) }}>
       {ref.type === 'local' && ref.short === repo.branch && <span className="current-dot" aria-label="atual" />}
       <span className="ref-name">{ref.short}</span>
@@ -303,6 +306,11 @@ function RepositoryView({ repo, busy, act, ask, revision, view, setView, undo, r
   const [searching, setSearching] = useState(false)
   const [fileTarget, setFileTarget] = useState<string | null>(null)
   const [slow, setSlow] = useState(false)
+  const [menu, setMenu] = useState<MenuState | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const layout = useRef<HTMLDivElement>(null)
+  const [side, setSide, resetSide] = usePaneSize('sidebar', 228, 150, 560)
+  const [detailWidth, setDetailWidth, resetDetail] = usePaneSize('detail', 520, 320, 2000)
   const searchBox = useRef<HTMLInputElement>(null)
   const setMode = (value: DiffMode) => { setModeState(value); localStorage.setItem('gittrama.diffMode', value) }
   useEffect(() => {
@@ -376,10 +384,99 @@ function RepositoryView({ repo, busy, act, ask, revision, view, setView, undo, r
       ],
     })
   }
+  const detail = query && view !== 'files' && view !== 'reviews' ? query : view === 'reviews' && query ? query : null
   const remote = repo.upstream?.split('/')[0] ?? overview?.remotes[0] ?? null
+  const current = repo.branch
+  const editable = repo.kind !== 'bare' && !busy
+  const copy = (text: string) => { void navigator.clipboard.writeText(text).catch(() => {}) }
+  const branchHere = (oid: string, from: string) => ask({ title: 'Criar branch em ' + from, label: 'Nome da branch',
+    description: 'A nova branch aponta para ' + oid.slice(0, 10) + '. A branch atual não muda.', build: branch => ({ type: 'branchAt', branch, oid }) })
+  const tagHere = (oid: string) => ask({ title: 'Criar tag', label: 'Nome da tag', description: 'Tag no commit ' + oid.slice(0, 12), build: name => ({ type: 'tag', name, oid }) })
+  const resetHere = (oid: string, from: string) => ask({
+    title: 'Reset de ' + current, description: 'Mover ' + current + ' para ' + from + '. Escolha o que acontece com o stage e os arquivos.',
+    choices: [
+      { label: 'Soft (mantém tudo)', action: { type: 'reset', oid, mode: 'soft' } },
+      { label: 'Mixed (limpa o stage)', action: { type: 'reset', oid, mode: 'mixed' } },
+      { label: 'Hard (apaga alterações)', action: { type: 'reset', oid, mode: 'hard' }, danger: true },
+    ],
+  })
+  const integrate = (name: string): MenuItem[] => current && name !== current ? [
+    { label: 'Merge ' + name + ' em ' + current, icon: 'branch', disabled: !editable || !repo.head,
+      run: () => ask({ title: 'Merge', description: 'Integrar ' + name + ' em ' + current + '. Ctrl+Z desfaz.', build: () => ({ type: 'merge', branch: name }) }) },
+    { label: 'Rebase ' + current + ' sobre ' + name, icon: 'branch', disabled: !editable || !repo.head,
+      run: () => ask({ title: 'Rebase', description: 'Reaplicar os commits de ' + current + ' sobre ' + name + '. Ctrl+Z desfaz.', build: () => ({ type: 'rebase', branch: name }) }) },
+    { label: 'Reset ' + current + ' para aqui…', icon: 'undo', disabled: !editable, run: () => { const ref = refs.find(item => item.short === name && item.type !== 'tag'); if (ref) resetHere(ref.oid, name) } },
+  ] : []
+  // Remove separadores repetidos ou nas pontas.
+  const tidy = (items: MenuItem[]) => items.filter((item, index) => item !== 'separator' ||
+    (index > 0 && index < items.length - 1 && items[index - 1] !== 'separator'))
+    .filter((item, index, list) => item !== 'separator' || (index > 0 && index < list.length - 1))
+  function refMenu(ref: Ref, x: number, y: number) {
+    const items: MenuItem[] = []
+    const common: MenuItem[] = [
+      { label: 'Criar branch aqui…', icon: 'plus', disabled: busy || repo.kind === 'bare', run: () => branchHere(ref.oid, ref.short) },
+      { label: 'Criar tag aqui…', icon: 'commit', disabled: busy, run: () => tagHere(ref.oid) },
+      'separator',
+      { label: 'Ver no histórico', icon: 'history', run: () => showCommit(ref.oid) },
+      { label: 'Copiar nome', icon: 'clone', run: () => copy(ref.short) },
+    ]
+    if (ref.type === 'local') {
+      const isCurrent = ref.short === current
+      if (!isCurrent) items.push({ label: 'Checkout ' + ref.short, icon: 'branch', hint: 'duplo clique', disabled: !editable, run: () => void act({ type: 'switch', branch: ref.short }) })
+      else if (remote) items.push(
+        { label: 'Pull', icon: 'pull', disabled: !editable, run: () => void act({ type: 'pull', remote }) },
+        { label: 'Push', icon: 'push', disabled: !editable, run: () => ask({ title: 'Publicar commits (push)', description: 'Enviar a branch ' + ref.short + ' para ' + remote + '.', build: () => ({ type: 'push', remote }) }) },
+        { label: 'Fetch', icon: 'fetch', disabled: busy, run: () => void act({ type: 'fetch', remote }) })
+      items.push('separator', ...integrate(ref.short), 'separator', ...common.slice(0, 2),
+        { label: 'Renomear…', icon: 'file', disabled: !editable, run: () => ask({ title: 'Renomear branch', label: 'Novo nome', initial: ref.short, build: to => ({ type: 'rename', from: ref.short, to }) }) })
+      if (!isCurrent) items.push({ label: 'Abrir em nova worktree', icon: 'tree', disabled: busy, run: () => void act({ type: 'worktreeAdd', branch: ref.short }) })
+      items.push(...common.slice(2))
+      if (!isCurrent) items.push('separator', { label: 'Excluir ' + ref.short, icon: 'close', danger: true, disabled: !editable, run: () => ask({
+        title: 'Excluir branch', description: 'Excluir ' + ref.short + '. Ctrl+Z recria a branch no mesmo commit.',
+        option: { label: 'Forçar exclusão mesmo sem merge' }, build: (_value, force) => ({ type: 'deleteBranch', branch: ref.short, force }),
+      }) })
+    } else if (ref.type === 'remote') {
+      if (!ref.short.endsWith('/HEAD')) {
+        const owner = (overview?.remotes ?? []).filter(name => ref.short.startsWith(name + '/')).sort((a, b) => b.length - a.length)[0] ?? ref.short.split('/')[0]
+        const name = ref.short.slice(owner.length + 1)
+        const existing = refs.some(item => item.type === 'local' && item.short === name)
+        items.push({ label: 'Checkout ' + name, icon: 'branch', disabled: !editable || name === current,
+          hint: existing ? 'branch local' : 'cria local', run: () => void act(existing ? { type: 'switch', branch: name } : { type: 'track', remoteBranch: ref.short }) },
+        'separator', ...integrate(ref.short), 'separator', ...common, 'separator',
+        { label: 'Excluir ' + name + ' do ' + owner, icon: 'close', danger: true, disabled: !editable, run: () => ask({
+          title: 'Excluir branch do remoto', description: 'Apaga a branch ' + name + ' no servidor ' + owner + '. Isso afeta todos que usam o repositório e não pode ser desfeito pelo GitTrama.',
+          build: () => ({ type: 'deleteRemoteBranch', remoteBranch: ref.short }),
+        }) })
+      } else items.push(...common.slice(3))
+    } else {
+      items.push(...common, 'separator', { label: 'Excluir tag ' + ref.short, icon: 'close', danger: true, disabled: busy, run: () => ask({
+        title: 'Excluir tag', description: 'Excluir a tag local ' + ref.short + '. Ctrl+Z recria.', build: () => ({ type: 'deleteTag', name: ref.short }),
+      }) })
+    }
+    setMenu({ x, y, title: ref.short, items: tidy(items) })
+  }
+  function commitMenu(commit: Commit, x: number, y: number) {
+    const isHead = commit.oid === repo.head
+    setMenu({ x, y, title: commit.oid.slice(0, 10) + ' · ' + commit.subject, items: tidy([
+      { label: 'Criar branch aqui…', icon: 'plus', disabled: busy || repo.kind === 'bare', run: () => branchHere(commit.oid, commit.oid.slice(0, 10)) },
+      { label: 'Criar tag aqui…', icon: 'commit', disabled: busy, run: () => tagHere(commit.oid) },
+      'separator',
+      { label: 'Cherry-pick', icon: 'commit', disabled: !editable || isHead, run: () => ask({ title: 'Cherry-pick', description: 'Aplicar ' + commit.oid.slice(0, 10) + ' na branch atual.', build: () => ({ type: 'cherryPick', oid: commit.oid }) }) },
+      { label: 'Reverter', icon: 'undo', disabled: !editable, run: () => ask({ title: 'Reverter commit', description: 'Criar um novo commit que desfaz ' + commit.oid.slice(0, 10) + '.', build: () => ({ type: 'revert', oid: commit.oid }) }) },
+      ...(current ? [{ label: 'Reset ' + current + ' para aqui…', icon: 'undo', disabled: !editable || isHead, run: () => resetHere(commit.oid, commit.oid.slice(0, 10)) } as MenuItem,
+        { label: 'Rebase interativo daqui…', icon: 'history', disabled: !editable || isHead, run: () => setRebaseBase(commit.oid) } as MenuItem] : []),
+      'separator',
+      { label: 'Copiar hash', icon: 'clone', run: () => copy(commit.oid) },
+      { label: 'Copiar mensagem', icon: 'clone', run: () => copy(commit.subject) },
+    ]) })
+  }
+  const sideColumn = `min(${side}px, 40%)`
+  const columns = !detail ? sideColumn + ' 8px minmax(0, 1fr)'
+    : wide ? sideColumn + ' 8px 0px 0px minmax(0, 1fr)'
+    : sideColumn + ` 8px minmax(0, 1fr) 8px min(${detailWidth}px, calc(100% - min(${side}px, 40%) - 296px))`
+  const detailLimit = () => (layout.current?.clientWidth ?? 2000) - Math.min(side, (layout.current?.clientWidth ?? 0) * 0.4) - 296
   const operation = overview?.operation
   const changeCount = repo.changes.length
-  const detail = query && view !== 'files' && view !== 'reviews' ? query : view === 'reviews' && query ? query : null
   return <>
     <section className="repo-toolbar" aria-label="Ações do repositório">
       <div className="toolbar-group">
@@ -420,8 +517,9 @@ function RepositoryView({ repo, busy, act, ask, revision, view, setView, undo, r
         title: 'Abortar ' + operation, description: 'O Git tentará restaurar o estado anterior à operação.', build: () => ({ type: 'operation', operation, step: 'abort' }),
       })}>Abortar</button>
     </div>}
-    <div className={'repo-layout' + (detail ? ' with-detail' : '') + (detail && wide ? ' detail-wide' : '')}>
-      <RefSidebar refs={refs} repo={repo} busy={busy} act={act} ask={ask} show={showCommit} overview={overview} go={setView} />
+    <div ref={layout} className={'repo-layout' + (detail ? ' with-detail' : '') + (detail && wide ? ' detail-wide' : '')} style={{ gridTemplateColumns: columns }}>
+      <RefSidebar refs={refs} repo={repo} busy={busy} act={act} ask={ask} show={showCommit} overview={overview} go={setView} menu={refMenu} />
+      <Splitter label="Largura da barra de branches" value={side} change={setSide} reset={resetSide} />
       <div className="repo-center">
         <nav className="view-tabs" aria-label="Navegação do repositório">
           {views.map((item, index) => <button key={item.key} aria-pressed={view === item.key} title={item.label + ' (Ctrl+' + (index + 1) + ')'}
@@ -448,7 +546,8 @@ function RepositoryView({ repo, busy, act, ask, revision, view, setView, undo, r
           <div className="graph-header" aria-hidden="true"><span>Grafo e mensagem</span><span>Autor</span><span>Data</span></div>
           <CommitGraph commits={shown} refs={refs} head={repo.head} current={repo.branch} selected={selectedOid}
             select={commit => setQuery({ source: 'commit', oid: commit.oid })} flat={!!results}
-            more={!results && more} load={() => void moreCommits()} loading={loading || searching} drop={busy ? undefined : drop} />
+            more={!results && more} load={() => void moreCommits()} loading={loading || searching} drop={busy ? undefined : drop}
+            context={commitMenu} refContext={refMenu} />
         </section>}
         {view === 'changes' && <ChangesView repo={repo} busy={busy} act={act} ask={ask} query={query} open={setQuery}
           lastSubject={commits.find(commit => commit.oid === repo.head)?.subject ?? null}
@@ -487,9 +586,11 @@ function RepositoryView({ repo, busy, act, ask, revision, view, setView, undo, r
           </div>)}</section>}
         {view === 'reviews' && <Reviews repo={repo} preview={setQuery} />}
       </div>
+      {detail && <div className="splitter-slot"><Splitter label="Largura do painel de detalhes" value={detailWidth} change={setDetailWidth} reset={resetDetail} invert limit={detailLimit} /></div>}
       {detail && <DetailPanel repo={repo} query={detail} choose={setQuery} commit={selectedCommit} busy={busy} act={act} ask={ask}
         close={() => { setQuery(null); setWide(false) }} mode={mode} setMode={setMode} wide={wide} setWide={setWide} rebase={setRebaseBase} />}
     </div>
+    {menu && <ContextMenu menu={menu} close={closeMenu} />}
     {rebaseBase && <RebaseDialog repo={repo} base={rebaseBase} close={() => setRebaseBase(null)} act={action => void act(action)} />}
   </>
 }

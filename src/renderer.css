@@ -200,9 +200,8 @@ kbd { font: 11px var(--code); padding: 1px 5px; border-radius: 4px; border: 1px 
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 
 /* Layout principal */
-.repo-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 228px minmax(0, 1fr); gap: 8px; padding-bottom: 8px; }
-.repo-layout.with-detail { grid-template-columns: 228px minmax(0, 1fr) minmax(380px, 44%); }
-.repo-layout.detail-wide { grid-template-columns: 228px 0 minmax(0, 1fr); }
+.repo-layout { flex: 1; min-height: 0; display: grid; padding-bottom: 8px; }
+.repo-layout.detail-wide .splitter-slot { visibility: hidden; }
 .repo-layout.detail-wide .repo-center { visibility: hidden; }
 .repo-center, .ref-sidebar, .detail-panel { min-height: 0; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; display: flex; flex-direction: column; overflow: hidden; }
 .view-tabs { display: flex; gap: 1px; padding: 5px 6px 0; border-bottom: 1px solid var(--line); overflow-x: auto; flex: none; }
@@ -383,7 +382,7 @@ kbd { font: 11px var(--code); padding: 1px 5px; border-radius: 4px; border: 1px 
 .conflict-editor { flex: 1; min-height: 320px; border-width: 0; }
 
 /* Arquivos, histórico e blame */
-.files-view { display: grid; grid-template-columns: 250px minmax(0, 1fr); flex: 1; min-height: 0; }
+.files-view { display: grid; flex: 1; min-height: 0; }
 .files-list { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .files-list > input { margin: 8px; padding: 4px 8px; font-size: 12.5px; }
 .files-scroll { overflow: auto; flex: 1; }
@@ -394,7 +393,7 @@ kbd { font: 11px var(--code); padding: 1px 5px; border-radius: 4px; border: 1px 
 .file-entry strong { font-size: 12.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-entry small { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-detail { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.file-history { display: grid; grid-template-columns: 280px minmax(0, 1fr); flex: 1; min-height: 0; }
+.file-history { display: grid; flex: 1; min-height: 0; }
 .file-commits { overflow: auto; border-right: 1px solid var(--line); }
 .file-commit { display: flex; gap: 8px; align-items: flex-start; width: 100%; padding: 8px 10px; border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; }
 .file-commit:hover { background: var(--hover); }
@@ -452,8 +451,6 @@ kbd { font: 11px var(--code); padding: 1px 5px; border-radius: 4px; border: 1px 
   .shell { grid-template-columns: 64px minmax(0, 1fr); }
   .brand span:last-child, .rail-button span, .rail-button kbd, .recent h2, .recent-item > span:last-child, .recent > p { display: none; }
   .rail-button, .recent-item { justify-content: center; }
-  .repo-layout, .repo-layout.with-detail { grid-template-columns: 190px minmax(0, 1fr); }
-  .repo-layout.with-detail .detail-panel { position: fixed; inset: 90px 12px 34px auto; width: min(620px, 70vw); z-index: 10; box-shadow: var(--shadow); }
   .graph-row { grid-template-columns: auto minmax(0, 1fr) 90px; }
   .graph-row .graph-author, .graph-header span:nth-child(2) { display: none; }
   .graph-header { grid-template-columns: minmax(0, 1fr) 90px; }
@@ -471,3 +468,21 @@ kbd { font: 11px var(--code); padding: 1px 5px; border-radius: 4px; border: 1px 
   .graph-header span:nth-child(2) { display: none; }
   .search-bar select { width: 110px; }
 }
+/* Divisórias arrastáveis */
+.splitter-slot { display: flex; min-height: 0; }
+.splitter { flex: 1; display: flex; justify-content: center; cursor: col-resize; touch-action: none; min-width: 6px; }
+.splitter > span { width: 2px; border-radius: 2px; background: transparent; transition: background .12s; }
+.splitter:hover > span, .splitter:active > span, .splitter:focus-visible > span { background: var(--accent); }
+.splitter:focus-visible { outline: none; }
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
+/* Menu do botão direito */
+.context-menu { position: fixed; z-index: 40; min-width: 230px; max-width: 360px; max-height: calc(100vh - 8px); overflow: auto; padding: 4px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow); outline: none; animation: fade .08s ease-out; }
+.context-title { padding: 5px 10px 6px; font-size: 11px; font-weight: 700; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.context-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 5px; background: transparent; font-size: 12.5px; text-align: left; }
+.context-item.active:not(:disabled) { background: var(--accent-soft); }
+.context-item:disabled { opacity: .4; }
+.context-icon { width: 14px; flex: none; color: var(--muted); display: flex; }
+.context-item.danger-text .context-icon { color: var(--danger); }
+.context-label { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.context-item kbd { font-size: 10px; }
+.context-separator { height: 1px; margin: 4px 6px; background: var(--line); }

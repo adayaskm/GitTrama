@@ -54,6 +54,8 @@ export type Action =
   | { type: 'deleteBranch'; branch: string; force?: boolean }
   | { type: 'track'; remoteBranch: string }
   | { type: 'tag'; name: string; oid: string }
+  | { type: 'branchAt'; branch: string; oid: string }
+  | { type: 'deleteRemoteBranch'; remoteBranch: string }
   | { type: 'deleteTag'; name: string }
   | { type: 'reset'; oid: string; mode: 'soft' | 'mixed' | 'hard' }
   | { type: 'revert'; oid: string }

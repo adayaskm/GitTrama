@@ -313,8 +313,8 @@ else {
           return { repository: opened.value }
         }
         const current = await inspectRepository(git, repo.path)
-        const remoteAction = action.type === 'fetch' || action.type === 'pull' || action.type === 'push'
-        const reporter = remoteAction ? startProgress(action.type as RemoteProgress['action']) : null
+        const remoteAction = action.type === 'fetch' || action.type === 'pull' || action.type === 'push' || action.type === 'deleteRemoteBranch'
+        const reporter = remoteAction ? startProgress(action.type === 'deleteRemoteBranch' ? 'push' : action.type as RemoteProgress['action']) : null
         const before = await captureUndoState(git, current, action)
         try {
           const result = await refreshAfterAction(git, current, action, destination, reporter?.context ?? {})

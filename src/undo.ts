@@ -111,6 +111,7 @@ function labelFor(action: Action): string {
     case 'pull': return 'pull'
     case 'interactiveRebase': return 'rebase interativo'
     case 'optimize': return 'otimizar'
+    case 'branchAt': return 'criar branch ' + action.branch
     default: return action.type
   }
 }
@@ -202,6 +203,13 @@ async function buildEntry(git: string, after: Repository, action: Action, before
       label, canUndo: async () => true, canRedo: async () => true,
       undo: async () => { await run(['branch', action.branch, before.refOid!]) },
       redo: async (g, repo) => { await executeAction(g, await inspectRepository(g, repo.path), { ...action, force: true }) },
+    }
+  }
+  if (action.type === 'branchAt') {
+    return {
+      label, canUndo: async () => true, canRedo: async () => true,
+      undo: async () => { await run(['branch', '-D', action.branch]) },
+      redo: redoAction,
     }
   }
   if (action.type === 'tag') {

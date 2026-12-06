@@ -1,7 +1,7 @@
 {
   "name": "gittrama",
   "productName": "GitTrama",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "type": "module",
   "description": "Cliente Git visual para Windows com grafo de commits, branches e diffs.",

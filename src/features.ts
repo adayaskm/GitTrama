@@ -169,6 +169,12 @@ export async function executeAction(git: string, repo: Repository, action: Actio
     if (!ref || name.startsWith('-')) throw new GitError('Branch local não encontrada.')
     return ref
   }
+  // merge e rebase aceitam branch local ou remota.
+  const integrable = (name: string) => {
+    const ref = overview.refs.find(ref => (ref.type === 'local' || ref.type === 'remote') && ref.short === name && !ref.short.endsWith('/HEAD'))
+    if (!ref || name.startsWith('-')) throw new GitError('Branch não encontrada.')
+    return ref
+  }
   const validateName = async (name: unknown) => {
     if (typeof name !== 'string' || !name || name.startsWith('-') || name.length > 240) throw new GitError('Nome de branch inválido.')
     try { await run(['check-ref-format', 'refs/heads/' + name]) }
@@ -333,8 +339,17 @@ export async function executeAction(git: string, repo: Repository, action: Actio
       }
       return
     }
-    case 'merge': await run(['merge', '--no-edit', local(action.branch).name], 120000); return
-    case 'rebase': await run(['rebase', local(action.branch).name], 120000); return
+    case 'merge': await run(['merge', '--no-edit', integrable(action.branch).name], 120000); return
+    case 'rebase': await run(['rebase', integrable(action.branch).name], 120000); return
+    case 'branchAt': await run(['branch', '--', await validateName(action.branch), oid(action.oid)]); return
+    case 'deleteRemoteBranch': {
+      const ref = overview.refs.find(ref => ref.type === 'remote' && ref.short === action.remoteBranch)
+      if (!ref || ref.short.endsWith('/HEAD')) throw new GitError('Branch remota não encontrada.')
+      const remote = overview.remotes.filter(name => ref.short.startsWith(name + '/')).sort((a, b) => b.length - a.length)[0]
+      if (!remote || remote.startsWith('-')) throw new GitError('Remoto não encontrado.')
+      await runGitStreaming(git, repo.path, ['push', '--progress', '--', remote, ':refs/heads/' + ref.short.slice(remote.length + 1)], context)
+      return
+    }
     case 'cherryPick': await run(['cherry-pick', oid(action.oid)], 120000); return
     // Grava o commit-graph do Git: acelera o histórico em repositórios grandes (8x em 100 mil commits).
     case 'optimize': await run(['commit-graph', 'write', '--reachable', '--changed-paths'], 600000); return

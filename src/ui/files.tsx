@@ -4,6 +4,7 @@ import { highlight, languageFor } from '../highlight.ts'
 import { hue, relativeDate } from '../shared.ts'
 import { Avatar, Icon } from './common.tsx'
 import { DiffView, type DiffMode } from './diff.tsx'
+import { Splitter, usePaneSize } from './menu.tsx'
 
 const blameHeight = 20
 
@@ -53,6 +54,8 @@ export function FilesView({ repo, revision, mode, initial }: { repo: Repository;
   const [diff, setDiff] = useState<string | null>(null)
   const [failure, setFailure] = useState('')
   const wanted = useRef<string | null>(null)
+  const [listWidth, setListWidth, resetList] = usePaneSize('files', 250, 160, 640)
+  const [logWidth, setLogWidth, resetLog] = usePaneSize('fileLog', 280, 180, 720)
   useEffect(() => { if (initial) { setFile(initial); setTab('history') } }, [initial])
   useEffect(() => {
     window.marco.files(repo.path).then(result => result.ok ? setFiles(result.value) : setFailure(result.message))
@@ -93,7 +96,7 @@ export function FilesView({ repo, revision, mode, initial }: { repo: Repository;
   }, [files, filter])
 
   if (repo.kind === 'bare') return <div className="no-changes">Repositórios bare não têm arquivos de trabalho.</div>
-  return <div className="files-view">
+  return <div className="files-view" style={{ gridTemplateColumns: `min(${listWidth}px, 45%) 6px minmax(0, 1fr)` }}>
     <aside className="files-list">
       <input type="search" placeholder="Procurar arquivo" aria-label="Procurar arquivo" value={filter} onChange={event => setFilter(event.target.value)} />
       <div className="files-scroll">
@@ -109,6 +112,7 @@ export function FilesView({ repo, revision, mode, initial }: { repo: Repository;
         {files && !files.length && <p className="list-note">Nenhum arquivo rastreado.</p>}
       </div>
     </aside>
+    <Splitter label="Largura da lista de arquivos" value={listWidth} change={setListWidth} reset={resetList} />
     <section className="files-detail">
       {!file ? <div className="no-changes">Escolha um arquivo para ver o histórico e o blame.</div> : <>
         <div className="changes-heading">
@@ -119,7 +123,7 @@ export function FilesView({ repo, revision, mode, initial }: { repo: Repository;
           </div>
         </div>
         {failure && <div className="alert" role="alert">{failure}</div>}
-        {tab === 'history' ? <div className="file-history">
+        {tab === 'history' ? <div className="file-history" style={{ gridTemplateColumns: `min(${logWidth}px, 55%) 6px minmax(0, 1fr)` }}>
           <div className="file-commits">
             {!log && !failure && <p className="list-note">Carregando histórico…</p>}
             {log?.map(item => <button key={item.oid} className="file-commit" aria-pressed={commit === item.oid} onClick={() => setCommit(item.oid)}>
@@ -128,6 +132,7 @@ export function FilesView({ repo, revision, mode, initial }: { repo: Repository;
             </button>)}
             {log && !log.length && <p className="list-note">Sem commits para este arquivo.</p>}
           </div>
+          <Splitter label="Largura da lista de commits do arquivo" value={logWidth} change={setLogWidth} reset={resetLog} />
           <div className="file-diff">{diff === null ? <div className="diff-empty">{commit ? 'Carregando…' : ''}</div> : <DiffView text={diff} mode={mode} />}</div>
         </div> : blame ? <BlameView lines={blame} file={file} openCommit={oid => { wanted.current = oid; setTab('history') }} />
           : !failure && <p className="list-note">Calculando blame…</p>}

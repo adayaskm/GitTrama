@@ -1,71 +1,89 @@
-# GitTrama — Cliente Git visual para Windows
+# GitTrama
 
-GitTrama 0.6.0 é um cliente Git visual com grafo de commits, abas de repositórios, tema claro e escuro, editor de conflitos de 3 vias, rebase interativo e desfazer/refazer.
+**Cliente Git visual para Windows.** Grafo de commits, editor de conflitos de 3 vias, rebase interativo, desfazer e refazer, menus no botão direito e tema escuro, numa janela rápida que usa o Git já instalado no seu computador.
 
-## Abrir
+[**Baixar a versão mais recente**](https://github.com/adayaskm/GitTrama/releases/latest) · [Guia do usuário](docs/guia-do-usuario.md) · [Arquitetura e desenvolvimento](docs/arquitetura.md)
 
-Baixe o **GitTrama-Windows-x64-0.6.0.zip** na [página de Releases](https://github.com/adayaskm/GitTrama/releases/latest), extraia tudo e abra **GitTrama.exe** na pasta extraída. O app precisa do [Git para Windows](https://git-scm.com/download/win) instalado.
+## Instalar
 
-O executável não tem assinatura digital: se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e depois em **Executar assim mesmo**.
+1. Instale o [Git para Windows](https://git-scm.com/download/win), se ainda não tiver.
+2. Baixe `GitTrama-Windows-x64-<versão>.zip` na [página de Releases](https://github.com/adayaskm/GitTrama/releases/latest).
+3. Clique com o botão direito no ZIP → **Extrair tudo** e abra **GitTrama.exe** na pasta extraída. Não abra o `.exe` de dentro do ZIP.
 
-## Interface
+O executável não tem assinatura digital. Se aparecer "O Windows protegeu o computador", clique em **Mais informações** → **Executar assim mesmo**.
 
-- **Abas.** Cada repositório aberto fica numa aba, que lembra a própria visão. A barra lateral esquerda tem Abrir, Clonar, Criar e os recentes.
-- **Tema.** Escuro por padrão; também claro ou do sistema (botão no rodapé da barra lateral ou pela paleta).
-- **Paleta de comandos (Ctrl+K).** Busca aproximada por todas as ações: abrir recentes, trocar de visão, fetch/pull/push, stash, branch, tema e outras.
-- **Atalhos.** Ctrl+K paleta · Ctrl+Z desfazer · Ctrl+Shift+Z ou Ctrl+Y refazer · F5 atualizar · Ctrl+F buscar commits · Ctrl+1…7 visões · Ctrl+O abrir · Ctrl+W fechar aba · Ctrl+Tab próxima aba · Ctrl+Enter commit · Esc fecha o painel.
+## Recursos
 
-## Operações
+**Repositórios**
+- Abrir, **clonar** (https, ssh, `git@…` ou pasta local, com progresso e cancelamento) e **criar** repositórios.
+- **Abas**, uma por repositório, cada uma lembrando a própria visão.
 
-- **Clonar e criar.** Clone por https, ssh, `git@servidor:caminho` ou pasta local, com progresso e cancelamento. Criar inicia um repositório com a branch `main` numa pasta escolhida.
-- **Histórico.** Grafo com avatares, datas relativas, branches, tags e HEAD, carregado em páginas de 400 commits conforme a rolagem. A busca encontra commits por mensagem, autor, hash ou conteúdo alterado (`-S`).
-- **Arrastar para merge ou rebase.** Arraste uma branch local (no grafo ou na barra lateral) sobre um commit: o app oferece merge na branch atual ou rebase da branch atual.
-- **Ações no commit.** Cherry-pick, reverter, tag, reset (soft, mixed ou hard) e **rebase interativo** a partir do commit: reordenar, manter, editar mensagem, juntar (squash/fixup) e remover commits. Aceita histórico linear.
-- **Desfazer e refazer.** Commit, amend, stage, descarte (inclusive de arquivos novos), branches, tags, merge, rebase, rebase interativo, cherry-pick, revert, pull e reset. O app recusa desfazer se o repositório mudou por fora desde a ação.
-- **Alterações.** Listas separadas de conflitos, não incluídas e no stage, com caixa de commit fixa (Ctrl+Enter) e opção de corrigir o último commit. No diff de um arquivo dá para incluir, retirar ou descartar por trecho ou por linhas escolhidas.
-- **Diff.** Modo unificado ou lado a lado, cores de sintaxe (JS/TS, Python, C/C++, C#, Java, Go, Rust, shell, PowerShell, CSS, JSON, INI, SQL, HTML/XML), destaque das palavras alteradas e painel expansível.
-- **Editor de conflitos de 3 vias.** Cada bloco mostra a versão atual, a base (quando o Git a registra) e a outra versão, com escolha por bloco (atual, outra, as duas em qualquer ordem, base ou texto livre), prévia do resultado e edição do arquivo inteiro.
-- **Arquivos.** Lista dos arquivos rastreados com histórico do arquivo (acompanha renomeações) e blame com autor, data e atalho para o commit.
-- **Remotos.** Fetch, pull em fast-forward e push com progresso e cancelamento que encerra o Git e os processos filhos.
-- **Stash e worktrees.** Guardar, aplicar, recuperar e remover stash; listar, criar, abrir e remover worktrees.
-- **Revisões.** Pull requests do GitHub.com e merge requests do GitLab.com: listar, criar e abrir, com token protegido pelo sistema operacional.
-- **Pastas de outro usuário do Windows.** Se o Git recusar a pasta, o app oferece Confiar nesta pasta e abrir, sem alterar a configuração global do Git.
-- **Repositórios grandes.** Quando o histórico demora, o app sugere **Otimizar**, que grava o commit-graph do Git. Também disponível na paleta.
+**Histórico**
+- Grafo com avatares, branches, tags e carregamento contínuo ao rolar.
+- Busca por mensagem, autor, hash ou conteúdo alterado.
+- Cherry-pick, revert, tag, reset e **rebase interativo** (reordenar, editar mensagem, squash, fixup, remover).
 
-## Desempenho
+**Branches**
+- **Botão direito** em branches, tags e commits: checkout, merge, rebase, reset, criar branch ou tag aqui, renomear, worktree, copiar nome ou hash, excluir (inclusive no remoto).
+- **Arrastar** uma branch sobre um commit para fazer merge ou rebase.
 
-`node scripts/bench-history.ts [pasta] [commits]` cria um repositório sintético (padrão: 100 mil commits com merges) e mede as consultas. Resultado em Windows 11 com Git 2.x:
+**Alterações**
+- Stage por arquivo, por trecho ou por **linhas escolhidas**; descarte com confirmação.
+- Caixa de commit fixa (Ctrl+Enter) e correção do último commit.
+- Diff **unificado ou lado a lado**, com cores de sintaxe e as palavras alteradas destacadas.
 
-| Consulta | Sem commit-graph | Com commit-graph |
-| --- | ---: | ---: |
-| Abrir o repositório | 362 ms | 248 ms |
-| Primeira página do histórico | 673 ms | 83 ms |
-| Página no fim (offset 99 900) | 675 ms | 150 ms |
-| Layout do grafo para 100 mil commits | 88 ms | 86 ms |
-| Busca por mensagem | 731 ms | 728 ms |
-| Histórico de um arquivo | 441 ms | 344 ms |
+**Conflitos**
+- Editor de **3 vias** (atual, base e outra) com escolha por bloco, prévia e edição livre.
+- Continuar, pular ou abortar merge, rebase, cherry-pick e revert.
+
+**Segurança no dia a dia**
+- **Desfazer e refazer** (Ctrl+Z / Ctrl+Shift+Z) para commits, stage, descartes, branches, tags, merge e rebase.
+- O app recusa desfazer se o repositório mudou por fora, para não perder trabalho.
+
+**Mais**
+- Histórico de arquivo (acompanha renomeações) e **blame**.
+- Fetch, pull e push com progresso e cancelamento; stash e worktrees.
+- Pull requests do GitHub e merge requests do GitLab, com token cifrado pelo Windows.
+- **Paleta de comandos** (Ctrl+K), atalhos de teclado e tema escuro (padrão) ou claro.
+- Painéis **redimensionáveis**: arraste as divisórias; duplo clique restaura.
+- Otimização com commit-graph para repositórios grandes: em 100 mil commits, a página do histórico cai de 0,67 s para 0,08 s.
+
+## Atalhos principais
+
+| Atalho | Ação |
+| --- | --- |
+| Ctrl+K | Paleta de comandos |
+| Ctrl+Z / Ctrl+Shift+Z | Desfazer / refazer |
+| Ctrl+F | Buscar commits |
+| Ctrl+1 … Ctrl+7 | Trocar de visão |
+| Ctrl+Enter | Commit |
+| Ctrl+O / Ctrl+W | Abrir repositório / fechar aba |
+| F5 | Atualizar |
+
+A lista completa e o passo a passo de cada recurso estão no [guia do usuário](docs/guia-do-usuario.md).
 
 ## Desenvolvimento
 
-Requer [Node.js 24](https://nodejs.org/) ou mais novo.
+Requer [Node.js 24](https://nodejs.org/) ou mais novo e o Git para Windows.
 
 ```powershell
 npm.cmd ci
-npm.cmd run check
-npm.cmd test
-npm.cmd run build
-npm.cmd start
+npm.cmd run check        # verificação de tipos
+npm.cmd test             # testes de unidade e integração com Git real
+npm.cmd run build        # compila para dist/
+npm.cmd start            # abre o app
+npm.cmd run package:win  # gera o ZIP portátil para Windows x64
 ```
 
-Smoke test da janela real (precisa de um repositório demo com dois commits na `main` e o arquivo não rastreado `pendente.txt`; `GITTRAMA_TEST_PICKS` responde aos seletores de pasta de Criar e Clonar):
+Estrutura do código, modelo de segurança, como o desfazer funciona, smoke test da janela real e benchmark estão em [docs/arquitetura.md](docs/arquitetura.md).
 
-```powershell
-$env:GITTRAMA_USER_DATA = "C:\temp\gittrama-dados"; $env:GITTRAMA_TEST_PICKS = "C:\temp\novo;C:\temp\clones"
-node_modules\electron\dist\electron.exe test\desktop-smoke.cjs --repo=C:\temp\demo --shots=C:\temp\capturas
-```
+## Limitações
 
-O Git pode ser localizado pelo PATH ou por um caminho absoluto na variável `GITTRAMA_GIT`. Em Windows x64, `npm.cmd run package:win` gera o ZIP portátil após preparar o runtime local do Electron.
+- Só Windows x64 por enquanto.
+- Integração de revisões apenas com GitHub.com e GitLab.com (sem Bitbucket, Azure DevOps ou Jira).
+- O rebase interativo aceita só histórico linear.
+- O executável não é assinado; o atualizador automático só funciona numa distribuição MSIX assinada (veja abaixo).
 
-## Atualizações
+## Atualizações automáticas (MSIX)
 
-A distribuição portátil é atualizada baixando e extraindo a nova versão. O código inclui o atualizador nativo para distribuição MSIX. Para ativá-lo, gere e assine um MSIX com identidade estável, publique o MSIX e configure `resources/update-feed.json` dentro do pacote com `{"url":"https://seu-dominio/releases/GitTrama.msix"}`. O cliente consulta somente HTTPS e recusa downgrades. A assinatura, hospedagem e validação de uma atualização real requerem a infraestrutura da publicação. [Electron autoUpdater](https://www.electronjs.org/docs/latest/api/auto-updater)
+A versão portátil é atualizada baixando o novo ZIP. O código inclui o atualizador nativo do Electron para distribuição MSIX: gere e assine um MSIX com identidade estável, publique-o e configure `resources/update-feed.json` no pacote com `{"url":"https://seu-dominio/releases/GitTrama.msix"}`. O cliente consulta só HTTPS e recusa versões mais antigas.

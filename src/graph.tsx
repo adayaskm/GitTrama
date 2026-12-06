@@ -41,10 +41,11 @@ function Lanes({ row, width }: { row: Row; width: number }) {
 
 export const branchMime = 'application/x-gittrama-branch'
 
-export function CommitGraph({ commits, refs, head, current, selected, select, more, load, loading, flat, drop, context }: {
+export function CommitGraph({ commits, refs, head, current, selected, select, more, load, loading, flat, drop, context, refContext }: {
   commits: Commit[]; refs: Ref[]; head: string | null; current: string | null; selected: string | null;
   select: (commit: Commit) => void; more: boolean; load: () => void; loading: boolean; flat?: boolean;
-  drop?: (branch: string, target: Commit) => void; context?: (commit: Commit, x: number, y: number) => void
+  drop?: (branch: string, target: Commit) => void; context?: (commit: Commit, x: number, y: number) => void;
+  refContext?: (ref: Ref, x: number, y: number) => void
 }) {
   const viewport = useRef<HTMLDivElement>(null)
   const [scroll, setScroll] = useState(0)
@@ -125,6 +126,7 @@ export function CommitGraph({ commits, refs, head, current, selected, select, mo
                 {labels.slice(0, 3).map(ref => <span key={ref.name} title={ref.name + (ref.type === 'local' && drop ? '\nArraste para outro commit para fazer merge ou rebase.' : '')}
                   className={'ref ref-' + ref.type + (ref.short === current && ref.type === 'local' ? ' ref-current' : '')}
                   draggable={ref.type === 'local' && !!drop}
+                  onContextMenu={refContext ? event => { event.preventDefault(); event.stopPropagation(); refContext(ref, event.clientX, event.clientY) } : undefined}
                   onDragStart={ref.type === 'local' && drop ? event => {
                     event.stopPropagation()
                     event.dataTransfer.setData(branchMime, ref.short)

@@ -37,7 +37,7 @@ app.whenReady().then(async () => {
   win.setSize(1500, 940)
   const contents = win.webContents
   const read = code => contents.executeJavaScript(code)
-  const shot = async name => fs.writeFile(path.join(shots, 'gittrama-0.6-' + name + '.png'), (await contents.capturePage()).toPNG())
+  const shot = async name => { await new Promise(resolve => setTimeout(resolve, 400)); await fs.writeFile(path.join(shots, 'gittrama-' + name + '.png'), (await contents.capturePage()).toPNG()) }
   const click = (selector, text) => read(`(() => { const b = [...document.querySelectorAll(${JSON.stringify(selector)})].find(b => ${text === undefined ? 'true' : `b.textContent.trim().includes(${JSON.stringify(text)})`}); if (!b || b.disabled) return 'none'; b.click(); return 'ok' })()`)
   const must = async (selector, text) => assert.equal(await click(selector, text), 'ok', 'não encontrei ' + selector + ' ' + (text ?? ''))
   const view = name => must('.view-tabs button', name)
@@ -178,6 +178,34 @@ app.whenReady().then(async () => {
   await waitFor('merge concluído', () => git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ').length === 3)
   await idle()
 
+  // Botão direito numa branch da barra lateral: menu com checkout, merge e criar branch aqui.
+  await read('(() => { const b = [...document.querySelectorAll(".ref-item")].find(b => b.innerText.trim() === "tema"); const r = b.getBoundingClientRect(); b.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 5 })) })()')
+  await waitFor('menu da branch', () => read('!!document.querySelector(".context-menu")'))
+  for (const label of ['Checkout tema', 'Merge tema em main', 'Rebase main sobre tema', 'Criar branch aqui…', 'Renomear…', 'Excluir tema']) {
+    assert.ok(await read(`[...document.querySelectorAll(".context-item")].some(b => b.innerText.includes(${JSON.stringify(label)}))`), 'item ausente: ' + label)
+  }
+  await shot('menu-branch')
+  await must('.context-item', 'Criar branch aqui…')
+  await waitFor('diálogo da nova branch', () => read('!!document.querySelector(".prompt input")'))
+  await fill('.prompt input', 'via-menu')
+  await confirm()
+  await waitFor('branch criada pelo menu', () => git('branch', '--list', 'via-menu').includes('via-menu'))
+  assert.equal(git('branch', '--show-current').trim(), 'main')
+  await idle()
+  // Botão direito num commit do grafo.
+  await view('Histórico')
+  await read('(() => { const row = document.querySelector(".graph-row"); const r = row.getBoundingClientRect(); row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 300, clientY: r.top + 10 })) })()')
+  await waitFor('menu do commit', () => read('[...document.querySelectorAll(".context-item")].some(b => b.innerText.includes("Copiar hash"))'))
+  await key('Escape', {}, 'document.querySelector(".context-menu")')
+  await waitFor('menu fechado', () => read('!document.querySelector(".context-menu")'))
+
+  // Divisória: arrastar aumenta a barra lateral.
+  const before = await read('document.querySelector(".ref-sidebar").getBoundingClientRect().width')
+  await read('(() => { const s = document.querySelector(".repo-layout > .splitter"); const r = s.getBoundingClientRect(); const x = r.left + 3, y = r.top + 50; s.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: y })); s.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: x + 120, clientY: y })); s.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: x + 120, clientY: y })) })()')
+  await waitFor('barra lateral mais larga', () => read(`document.querySelector(".ref-sidebar").getBoundingClientRect().width > ${before + 100}`))
+  assert.ok(Number(await read('localStorage.getItem("gittrama.pane.sidebar")')) > 300)
+  await shot('divisoria')
+
   // Arquivos: histórico e blame.
   await view('Arquivos')
   await waitFor('lista de arquivos', () => read('[...document.querySelectorAll(".file-entry")].some(b => b.innerText.includes("a.txt"))'))
@@ -228,7 +256,7 @@ app.whenReady().then(async () => {
   await waitFor('mensagem de cancelamento', () => read('(document.querySelector(".notice")?.innerText ?? "").includes("cancelada")'))
   assert.ok(Date.now() - started < 15000)
 
-  console.log('Janela nativa: sandbox, temas, diff lado a lado, busca, watcher, descarte e desfazer, commit inline com desfazer/refazer, trechos e linhas, rebase interativo, arrastar para merge, editor de conflitos, histórico e blame, paleta, criar, clonar, abas, progresso e cancelamento verificados.')
+  console.log('Janela nativa: sandbox, temas, diff lado a lado, busca, watcher, descarte e desfazer, commit inline com desfazer/refazer, trechos e linhas, rebase interativo, arrastar para merge, editor de conflitos, histórico e blame, paleta, menu do botão direito, divisórias, criar, clonar, abas, progresso e cancelamento verificados.')
   app.exit(0)
 }).catch(error => {
   console.error(error.stack || error.message)
